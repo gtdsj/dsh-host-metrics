@@ -119,4 +119,4 @@
 
 ## 10. 落地状态（2026-12-11）
 
-Host 采样器、精确路由、客户端药丸/面板、bundle patch、27 个测试与双语文档已完成；`npm test` 通过。公开仓库已创建并推送：`https://github.com/gtdsj/dsh-host-metrics`（已验证 `private: false`，CI 通过）。已在隔离的 web 模板 profile 完成安装冒烟：`dsh plugin add` 成功、`dsh --dump-config` 出现 `# == dsh-host-metrics` 层、启动后 `GET /api/host-metrics` 返回 200（约 1 KB 负载）、客户端 `dsh-host-metrics/client.js` 被页面自动发现。发布前仍未完成：装入用户实际使用的 `web` profile，并在真实浏览器中验收顶栏与悬停面板。
+Host 采样器、精确路由、客户端药丸/面板、bundle patch、27 个测试与双语文档已完成；`npm test` 通过。公开仓库已创建并推送：`https://github.com/gtdsj/dsh-host-metrics`（已验证 `private: false`，CI 通过）。已在隔离的 web 模板 profile 完成安装冒烟：`dsh plugin add` 成功、`dsh --dump-config` 出现 `# == dsh-host-metrics` 层、启动后 `GET /api/host-metrics` 返回 200（约 1 KB 负载）、客户端 `dsh-host-metrics/client.js` 被页面自动发现。发布前仍未完成：用户的 `web` profile 已安装（pnpm 11，link 依赖，`--dump-config` 出现 `# == dsh-host-metrics` 层），但当前服务启动于安装前，等待重启后在真实浏览器中验收顶栏与悬停面板。
