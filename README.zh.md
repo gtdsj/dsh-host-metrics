@@ -1,5 +1,7 @@
 # dsh-host-metrics
 
+[![CI](https://github.com/gtdsj/dsh-host-metrics/actions/workflows/ci.yml/badge.svg)](https://github.com/gtdsj/dsh-host-metrics/actions/workflows/ci.yml)
+
 [English](README.md) · [决策记录](docs/DECISION.md)
 
 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 的顶栏主机资源小组件。它展示的是**运行 DSH Host 的那台机器**（不是沙箱，也不是浏览器所在设备）：对话页顶栏一个紧凑药丸，悬停展开详情面板。
