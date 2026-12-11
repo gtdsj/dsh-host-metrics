@@ -28,7 +28,7 @@ DSH already reports what a session costs. This plugin answers a different, local
 
 ## Install
 
-Requires DSH `0.2.2-rc.5` or newer on the 0.2 line, and Node `24.9.0+` (DSH's own floor).
+Requires DSH `0.2.2-rc.5` or newer on the 0.2 line, Node `24.9.0+` (DSH's own floor), and `pnpm` on `PATH` — `dsh plugin` delegates installation to pnpm.
 
 From a checkout of this repository:
 
