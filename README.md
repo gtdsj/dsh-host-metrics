@@ -1,0 +1,133 @@
+# dsh-host-metrics
+
+[简体中文](README.zh.md) · [Architecture decisions](docs/DECISION.md)
+
+A top-bar host metrics widget for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness). It shows the machine that runs the DSH Host — not a sandbox, not this browser tab — as a compact pill in the conversation header, and expands into a detail panel on hover.
+
+```text
+Conversation header:   ...   (  CPU 12% · MEM 43% )   [ Model ▾ ]
+                                      │ hover / click
+                                      ▼
+                        ┌──────────────────────────────┐
+                        │ CPU                     12%  │
+                        │ ▁▂▁▃▂▁▁▂▃▂▁▁▂▁▃▂▁▁▂▃▁▂▁▁▂▃▂ │
+                        │ Memory                  43%  │
+                        │ ████████████░░░░░░░░░░░░░    │
+                        │ Disk (/)                61%  │
+                        │ Network   ↓ 1.2 MB/s  ↑ 84 KB/s│
+                        │ Load 1/5/15   0.42 · 0.55 · 0.61│
+                        │ Uptime, Node, chip, temp, PID │
+                        └──────────────────────────────┘
+```
+
+## Why
+
+DSH already reports what a session costs. This plugin answers a different, local question: *is the machine under pressure right now?* One glance at the header, one hover for the details, no terminal, no extra dashboard.
+
+## Install
+
+Requires DSH `0.2.2-rc.5` or newer on the 0.2 line, and Node `24.9.0+` (DSH's own floor).
+
+From a checkout of this repository:
+
+```sh
+dsh plugin --profile web add /absolute/path/to/dsh-host-metrics
+```
+
+The package declares `dsh.bundle`, so `dsh plugin` installs it and appends it to `dsh.profile.bundles`; the shipped patch inserts the enabled `host-metrics` row. Restart/refresh the existing DSH Web page afterwards. Verify the layer without booting:
+
+```sh
+dsh --profile web --dump-config | grep -A2 host-metrics
+```
+
+Remove it with:
+
+```sh
+dsh plugin --profile web remove dsh-host-metrics
+```
+
+> The package is not on npm yet. `dsh plugin --profile web add dsh-host-metrics` will work after publication; until then, use the checkout path.
+
+## What it shows
+
+The pill stays deliberately small: a severity dot plus CPU and memory. Everything else is one hover away.
+
+| Area | Default pill | Hover panel | Source and notes |
+|---|---|---|---|
+| CPU | `CPU 12%` | total, core count, 0–100 sparkline | `os.cpus()` deltas; first sample is a baseline |
+| Memory | `MEM 43%` | used / total, available, meter, sparkline | `/proc/meminfo`; falls back to `os.totalmem()` on macOS/Windows |
+| Swap | — | used / total when swap exists | `/proc/meminfo` |
+| Disk | — | used % of the configured filesystem | `statfs(diskPath)` (default: DSH's cwd) |
+| Network | — | down / up rates for non-loopback interfaces | `/proc/net/dev` deltas (Linux) |
+| Load | — | 1 / 5 / 15 min, plus load-per-core hint | `os.loadavg()` (not on Windows) |
+| Uptime | — | host uptime and DSH process uptime | `os.uptime()`, `process.uptime()` |
+| Process | — | PID, RSS, heap | `process.memoryUsage()` |
+| Host | — | chip model, core count, Node version, OS release | `os` |
+| Temperature | — | hottest thermal zone | `/sys/class/thermal` (Linux) |
+| Container | — | cgroup CPU quota / memory limit | cgroup v2 then v1 (Linux) |
+
+Tone thresholds are fixed: `< 75%` normal, `75–89%` warning, `≥ 90%` danger. The pill uses the worst tone among CPU, memory, and disk.
+
+## Interaction
+
+- **Hover** the pill after 120 ms to open the panel; leaving closes it after 180 ms.
+- **Click** pins the panel open; click again, press `Esc`, or click outside to close.
+- **Keyboard**: focus the pill with `Tab`, press `Enter` or `Space` to open; focus moves into the panel.
+- The panel is portalled to `body`, positioned from the pill, and clamped to the viewport; it repositions on resize and scroll.
+- If the poll fails, the last values stay visible with a stale badge and a **Retry** button. If no data has ever arrived, the pill turns into an error indicator.
+
+Polling is demand-driven: one shared 2 s loop for all widgets, with no requests while the page is hidden, exponential backoff up to 15 s after failures, and a 5 s timeout. The client uses the payload's `intervalMs`, bounded to 1–60 s. The host samples independently; `GET /api/host-metrics` is an owner-only exact route that returns `503` until the first baseline tick exists.
+
+## Configuration
+
+The row accepts three optional fields; unknown fields are ignored.
+
+```yaml
+- id: host-metrics
+  name: dsh-host-metrics
+  config:
+    intervalMs: 2000     # host sampling interval, 500..60000, default 2000
+    diskPath: /          # filesystem to report, default process.cwd()
+    includeHostname: false  # adds os.hostname() to the payload
+```
+
+Changing `intervalMs` affects the host sampler. The client asks for a fresh payload on its own timer and never assumes the host interval.
+
+## Privacy
+
+- Everything is read on the Host machine via Node `os`, `/proc`, and `/sys`. No external requests, no telemetry.
+- The route is registered through the Host Connection service as an exact, owner-only route (`/api/host-metrics`); it is not a public API.
+- The hostname is omitted by default. Memory, disk, and process details stay local to the page.
+- Network and thermal readings are Linux-only; container limits appear only when cgroups expose them.
+
+## Compatibility
+
+| Platform | CPU / memory / disk / process | Load | Network | Thermal | cgroup |
+|---|---|---|---|---|---|
+| Linux | yes | yes | yes | usually | v2 and v1 |
+| macOS | yes | yes | — | — | — |
+| Windows | yes | — | — | — | — |
+
+CPU percentages need two samples ~500 ms apart, so the first payload after boot has `usagePct: null`. That is expected and resolves on the next tick.
+
+## Development
+
+```sh
+npm test        # node --test: parsers, sampler, host route, client contract
+```
+
+No build step and no runtime dependencies. `index.js` is the Host half, `src/host/` the sampler and pure parsers, `client.js` the classic-script client module registered through `window.__ModuleLoader__`, and `cordis.patch.yml` the bundle layer.
+
+The client contract test evaluates `client.js` in a VM with a stubbed module loader, asserting the slot id, registration metadata, locale dictionaries, and scoped CSS. The sampler tests read the real machine and assert ranges and graceful degradation instead of exact values.
+
+## Limitations
+
+- History is kept only in the page (30 samples); nothing is stored, exported, or alerted on.
+- Linux readings are the most complete; other platforms degrade to the fields in the table above.
+- On macOS the memory fallback counts cache as used, so expect a higher percentage than Activity Monitor.
+- Load averages are not normalized by design; the panel shows both raw values and the per-core hint.
+- This is a monitor, not a profiler: per-process breakdowns and historical charts are out of scope.
+
+## License
+
+MIT. See [LICENSE](LICENSE).

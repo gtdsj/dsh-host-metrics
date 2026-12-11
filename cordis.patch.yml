@@ -1,0 +1,6 @@
+# Installed by the DSH plugin manager as a bundle. One Host plugin row: it
+# samples local resources and serves them on the owner-only exact route
+# `/api/host-metrics`; the same package's client half renders the header pill.
+- insert:
+    - id: host-metrics
+      name: dsh-host-metrics

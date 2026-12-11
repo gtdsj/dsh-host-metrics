@@ -1,0 +1,12 @@
+node_modules/
+coverage/
+*.log
+.DS_Store
+.env
+.env.*
+!.env.example
+.idea/
+.vscode/
+*.tgz
+# local packaging cache
+.tmp/
