@@ -36,7 +36,7 @@ From a checkout of this repository:
 dsh plugin --profile web add /absolute/path/to/dsh-host-metrics
 ```
 
-The package declares `dsh.bundle`, so `dsh plugin` installs it and appends it to `dsh.profile.bundles`; the shipped patch inserts the enabled `host-metrics` row. Restart/refresh the existing DSH Web page afterwards. Verify the layer without booting:
+The package declares `dsh.bundle`, so `dsh plugin` installs it and appends it to `dsh.profile.bundles`; the shipped patch inserts the enabled `host-metrics` row. Refresh the existing DSH Web page; if the widget does not appear, restart DSH Web. Verify the layer without booting:
 
 ```sh
 dsh --profile web --dump-config | grep -A2 host-metrics

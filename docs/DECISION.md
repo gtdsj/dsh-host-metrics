@@ -114,9 +114,9 @@
 ## 9. 复检与证据缺口
 
 - 复检时间点：**2027-01-10**（发布后约 30 天），检查安装量、issue、自己一周使用频率；没有数据就按停止条件处理。
-- 当前证据缺口：无真实浏览器截图/性能采样；无 macOS/Windows 实机验证；无用户访谈。安装冒烟已在隔离 profile 完成（见第 10 节），但尚未装入用户的 `web` profile。
+- 当前证据缺口：已在用户浏览器中确认顶栏药丸与展开面板（截图）；无 macOS/Windows 实机验证；无用户访谈；性能为单机短时采样，不是长时间负载测试。
 - 本记录不构成对需求规模的断言；它只记录在当前证据下，**做一个小边界版本**比不做或做完整监控更合理。
 
 ## 10. 落地状态（2026-12-11）
 
-Host 采样器、精确路由、客户端药丸/面板、bundle patch、27 个测试与双语文档已完成；`npm test` 通过。公开仓库已创建并推送：`https://github.com/gtdsj/dsh-host-metrics`（已验证 `private: false`，CI 通过）。已在隔离的 web 模板 profile 完成安装冒烟：`dsh plugin add` 成功、`dsh --dump-config` 出现 `# == dsh-host-metrics` 层、启动后 `GET /api/host-metrics` 返回 200（约 1 KB 负载）、客户端 `dsh-host-metrics/client.js` 被页面自动发现。发布前仍未完成：用户的 `web` profile 已安装（pnpm 11，link 依赖，`--dump-config` 出现 `# == dsh-host-metrics` 层），但当前服务启动于安装前，等待重启后在真实浏览器中验收顶栏与悬停面板。
+Host 采样器、精确路由、客户端药丸/面板、bundle patch、27 个测试与双语文档已完成；`npm test` 通过。公开仓库已创建并推送：`https://github.com/gtdsj/dsh-host-metrics`（已验证 `private: false`，CI 通过）。已在隔离的 web 模板 profile 完成安装冒烟：`dsh plugin add` 成功、`dsh --dump-config` 出现 `# == dsh-host-metrics` 层、启动后 `GET /api/host-metrics` 返回 200（约 1 KB 负载）、客户端 `dsh-host-metrics/client.js` 被页面自动发现。用户实际使用的 `web` profile 已安装（pnpm 11，link 依赖，`--dump-config` 出现 `# == dsh-host-metrics` 层）。运行中的 DSH Web 未重启即热加载了插件，顶栏药丸与展开面板已在真实浏览器中确认显示；DSH 进程仍为 2026-12-09 启动的原进程。

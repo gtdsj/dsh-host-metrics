@@ -36,7 +36,7 @@ DSH 已经能告诉你一次会话花了多少 token；这个插件回答另一�
 dsh plugin --profile web add /absolute/path/to/dsh-host-metrics
 ```
 
-包内声明了 `dsh.bundle`，因此 `dsh plugin` 会安装它、追加到 `dsh.profile.bundles`，并用随包的 patch 插入已启用的 `host-metrics` 行。之后重启或刷新现有的 DSH Web 页面。不启动也可以验证这一层：
+包内声明了 `dsh.bundle`，因此 `dsh plugin` 会安装它、追加到 `dsh.profile.bundles`，并用随包的 patch 插入已启用的 `host-metrics` 行。刷新现有的 DSH Web 页面即可；如果没有出现，再重启 DSH Web。不启动也可以验证这一层：
 
 ```sh
 dsh --profile web --dump-config | grep -A2 host-metrics
