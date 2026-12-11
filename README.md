@@ -77,6 +77,8 @@ Tone thresholds are fixed: `< 75%` normal, `75–89%` warning, `≥ 90%` danger.
 - **Keyboard**: focus the pill with `Tab`, press `Enter` or `Space` to open; focus moves into the panel.
 - The panel is portalled to `body`, positioned from the pill, and clamped to the viewport; it repositions on resize and scroll.
 - If the poll fails, the last values stay visible with a stale badge and a **Retry** button. If no data has ever arrived, the pill turns into an error indicator.
+- The pill sits in the session header while a conversation is open, and in the top-right corner of the blank new-session home. Both surfaces share one poll loop.
+- **Visibility**: hide the pill from **Settings → General → Host metrics display**. The switch itself is never hidden, so the same row turns it back on; the choice is kept per browser under `dsh.host-metrics.visible`.
 
 Polling is demand-driven: one shared 2 s loop for all widgets, with no requests while the page is hidden, exponential backoff up to 15 s after failures, and a 5 s timeout. The client uses the payload's `intervalMs`, bounded to 1–60 s. The host samples independently; `GET /api/host-metrics` is an owner-only exact route that returns `503` until the first baseline tick exists.
 
@@ -104,6 +106,8 @@ The row accepts three optional fields; unknown fields are ignored.
 ```
 
 Changing `intervalMs` affects the host sampler. The client asks for a fresh payload on its own timer and never assumes the host interval.
+
+The display switch is a browser preference, not part of this row config: it is stored per browser profile (`dsh.host-metrics.visible`, absent meaning shown), and hiding the pill stops the polling loop rather than only dimming it.
 
 ## Privacy
 
