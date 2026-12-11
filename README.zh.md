@@ -30,7 +30,13 @@ DSH 已经能告诉你一次会话花了多少 token；这个插件回答另一�
 
 要求 DSH `0.2.2-rc.5` 及以上（0.2 系列）、Node `24.9.0+`（与 DSH 自身的下限一致），并且 `PATH` 里有 `pnpm`；`dsh plugin` 会把安装委托给 pnpm。
 
-从本仓库的 checkout 安装：
+从 npm 安装：
+
+```sh
+dsh plugin --profile web add dsh-host-metrics
+```
+
+从本仓库的 checkout 安装（开发用）：
 
 ```sh
 dsh plugin --profile web add /absolute/path/to/dsh-host-metrics
@@ -48,18 +54,16 @@ dsh --profile web --dump-config | grep -A2 host-metrics
 dsh plugin --profile web remove dsh-host-metrics
 ```
 
-> 这个包尚未发布到 npm。发布后可直接 `dsh plugin --profile web add dsh-host-metrics`；现在请使用本地路径。
-
 ## 展示内容
 
-药丸刻意保持很小：一个严重度圆点，加上 CPU 与内存。其余信息都在悬停后出现。
+药丸刻意保持很小：一个严重度圆点，加上 CPU 与内存；磁盘本身偏高时，再多一个磁盘读数。其余信息都在悬停后出现。
 
 | 指标 | 默认药丸 | 悬停面板 | 来源与说明 |
 |---|---|---|---|
 | CPU | `CPU 12%` | 总使用率、核数、0–100 迷你曲线 | `os.cpus()` 差值；第一次采样只建立基线 |
 | 内存 | `内存 43%` | 已用 / 总量、可用量、进度条、曲线 | `/proc/meminfo`；macOS/Windows 回退到 `os.totalmem()` |
 | 交换分区 | — | 存在 swap 时显示已用 / 总量 | `/proc/meminfo` |
-| 磁盘 | — | 指定文件系统的已用比例 | `statfs(diskPath)`，默认 DSH 的当前目录 |
+| 磁盘 | 偏高时 `磁盘 95%` | 指定文件系统的已用比例 | `statfs(diskPath)`，默认 DSH 的当前目录 |
 | 网络 | — | 非回环网卡的上下行速率 | `/proc/net/dev` 差值（Linux） |
 | 负载 | — | 1 / 5 / 15 分钟负载，附每核归一化提示 | `os.loadavg()`（Windows 不提供） |
 | 运行时长 | — | 主机 uptime 与 DSH 进程 uptime | `os.uptime()`、`process.uptime()` |
@@ -68,7 +72,7 @@ dsh plugin --profile web remove dsh-host-metrics
 | 温度 | — | 最热的 thermal zone | `/sys/class/thermal`（Linux） |
 | 容器 | — | cgroup CPU 配额 / 内存上限 | cgroup v2，其次 v1（Linux） |
 
-严重度阈值固定：`< 75%` 正常，`75–89%` 警告，`≥ 90%` 危险。药丸取 CPU、内存、磁盘三者中最差的一档。
+严重度阈值固定：`< 75%` 正常，`75–89%` 警告，`≥ 90%` 危险。药丸取 CPU、内存、磁盘三者中最差的一档。任一读数进入警告或危险时，面板顶部会出现一行 **最紧张：**，直接点名最该处理的指标（磁盘还附带剩余空间），药丸的无障碍标签也把这一项放在最前面。
 
 ## 交互
 
@@ -90,7 +94,7 @@ Host 侧独立采样；`GET /api/host-metrics` 是仅限本机所有者（owner-
 - **没有额外进程、没有守护进程。** 采样器运行在现有 DSH Host 进程里，直接读 `os`、`/proc`、`/sys`。
 - **CPU**：在 2 vCPU Linux 上实测**每次采样约 1.5 ms CPU**。默认 2 s 一次，约等于**双核的 0.04%**（每秒 0.5 次 × 1.5 ms）。把 `intervalMs` 改成 5000 可再减半。
 - **网络**：一次负载约 **1 KB**。一个可见标签页按默认间隔约 **1.8 MB/小时**；页面隐藏时停止轮询。
-- **内存**：不保留历史、不写磁盘。快照就是一个约 1 KB 的 JSON 对象；客户端模块约 44 KB，从 DSH 同源加载一次。
+- **内存**：不保留历史、不写磁盘。快照就是一个约 1 KB 的 JSON 对象；客户端模块约 57 KB，从 DSH 同源加载一次。
 - 以上数字来自作者的 Linux 主机；具体数值会随内核和文件系统略有差异，但 2 核机器上的量级相同。
 
 ## 配置

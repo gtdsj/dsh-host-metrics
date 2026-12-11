@@ -66,11 +66,11 @@
 
 | 决策 | 选择 | 依据 |
 |---|---|---|
-| 默认展示 | 严重度圆点 + `CPU n%` + `内存 n%` | 回答“有没有压力”只需这两个；磁盘/网络默认放进去会挤占顶栏 |
+| 默认展示 | 严重度圆点 + `CPU n%` + `内存 n%`；磁盘自身偏高时补一项 `磁盘 n%` | 回答“有没有压力”只需这两个；磁盘只在它是问题时出现，避免常态挤占顶栏 |
 | 空态位置 | 新会话首页右上角（`conversation.hero.frame`），只在 `hero: true` 时；会话内仍走 header utilities | 空态没有会话头部的锚点，`conversation.hero.frame` 是唯一不破坏首页布局的包裹插槽（`display: contents`）；两处共用同一组件与轮询循环 |
 | 显示开关 | 设置 → 通用 →「主机资源显示」（`settings.general.item`）；关闭后两处药丸都隐藏并停轮询 | 开关所在行不随药丸隐藏，所以“关掉之后怎么回来”有固定入口；偏好按浏览器保存（`dsh.host-metrics.visible`，仅在关闭时写 `0`），不改 Host 配置和 YAML 行 |
 | 悬停展示 | CPU 曲线、内存/磁盘/swap、网络、负载、uptime、进程、主机、温度、容器 | 悬停是低成本二级入口；按“解释压力来源”排序 |
-| 严重度 | `<75` 正常、`75–89` 警告、`≥90` 危险；取 CPU/内存/磁盘最差 | 固定阈值，避免配置成本；颜色只做提示，不承诺告警 |
+| 严重度 | `<75` 正常、`75–89` 警告、`≥90` 危险；取 CPU/内存/磁盘最差；警告/危险时面板顶部先写“最紧张：” | 固定阈值，避免配置成本；颜色只做提示，不承诺告警；把“最该看哪个”放在第一行 |
 | 采样 | Host 每 2 s；客户端共享循环、页面隐藏暂停、失败退避至 15 s | 比 1 s 省资源；比 5 s 更接近“现在” |
 | 打开方式 | 悬停 120 ms 打开，点击固定；`Esc`/外部点击关闭 | 悬停适合扫视，点击适合停留；固定避免鼠标移动时闪烁 |
 | 面板 | 340px、portal、视口内定位、可滚动 | 不挤压布局，不被 header 裁剪 |
@@ -123,4 +123,6 @@
 
 ## 10. 落地状态（2026-12-11）
 
-Host 采样器、精确路由、客户端药丸/面板、bundle patch、27 个测试与双语文档已完成；`npm test` 通过。公开仓库已创建并推送：`https://github.com/gtdsj/dsh-host-metrics`（已验证 `private: false`，CI 通过）。已在隔离的 web 模板 profile 完成安装冒烟：`dsh plugin add` 成功、`dsh --dump-config` 出现 `# == dsh-host-metrics` 层、启动后 `GET /api/host-metrics` 返回 200（约 1 KB 负载）、客户端 `dsh-host-metrics/client.js` 被页面自动发现。用户实际使用的 `web` profile 已安装（pnpm 11，link 依赖，`--dump-config` 出现 `# == dsh-host-metrics` 层）。运行中的 DSH Web 未重启即热加载了插件，顶栏药丸与展开面板已在真实浏览器中确认显示；DSH 进程仍为 2026-12-09 启动的原进程。
+Host 采样器、精确路由、客户端药丸/面板、bundle patch、31 个测试与双语文档已完成；`npm test` 通过。公开仓库已创建并推送：`https://github.com/gtdsj/dsh-host-metrics`（已验证 `private: false`，CI 通过）。已在隔离的 web 模板 profile 完成安装冒烟：`dsh plugin add` 成功、`dsh --dump-config` 出现 `# == dsh-host-metrics` 层、启动后 `GET /api/host-metrics` 返回 200（约 1 KB 负载）、客户端 `dsh-host-metrics/client.js` 被页面自动发现。用户实际使用的 `web` profile 已安装（pnpm 11，link 依赖，`--dump-config` 出现 `# == dsh-host-metrics` 层）。运行中的 DSH Web 未重启即热加载了插件，顶栏药丸与展开面板已在真实浏览器中确认显示；DSH 进程仍为 2026-12-09 启动的原进程。
+
+2026-12-11 补记：药丸与面板已改为文档承诺的口径——严重度纳入磁盘，任一读数进入警告/危险时面板顶部显示“最紧张：”，药丸只在该项为磁盘时补磁盘读数；`npm pack/publish --dry-run` 通过（tarball 36 kB，11 个文件）。0.1.0 的实际 npm 发布待本机 npm 认证后执行。

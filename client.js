@@ -54,6 +54,10 @@ window.__ModuleLoader__.load({
       errorPayload: 'Host 返回了无法识别的数据。',
       retry: '重试',
       pillLabel: '主机资源：CPU {cpu}，内存 {memory}。点击固定。',
+      pillLabelWorst: '主机资源：最紧张 {worst}；{rest}。点击固定。',
+      joinList: '，',
+      pressureLead: '最紧张：',
+      freeLeft: '剩余 {free}',
       pillLoading: '主机资源：正在读取。',
       pillError: '主机资源：连接中断。',
       panelLabel: '主机资源',
@@ -66,7 +70,7 @@ window.__ModuleLoader__.load({
       missing: '无数据',
       settingTitle: '主机资源显示',
       settingDescription:
-        '在会话头部和新会话首页显示 CPU 与内存胶囊。关闭后随时可在「设置 → 通用」重新开启。',
+        '在会话头部和新会话首页显示 CPU、内存与磁盘胶囊（磁盘偏高时才出现）。关闭后随时可在「设置 → 通用」重新开启。',
     }
 
     const en = {
@@ -104,6 +108,10 @@ window.__ModuleLoader__.load({
       errorPayload: 'The Host returned an unexpected payload.',
       retry: 'Retry',
       pillLabel: 'Host metrics: CPU {cpu}, memory {memory}. Click to pin.',
+      pillLabelWorst: 'Host metrics: worst is {worst}; {rest}. Click to pin.',
+      joinList: ', ',
+      pressureLead: 'Worst: ',
+      freeLeft: '{free} free',
       pillLoading: 'Host metrics: loading.',
       pillError: 'Host metrics: connection lost.',
       panelLabel: 'Host metrics',
@@ -116,7 +124,7 @@ window.__ModuleLoader__.load({
       missing: 'no data',
       settingTitle: 'Host metrics display',
       settingDescription:
-        'Show the CPU and memory pill in the session header and on the new-session home. Re-enable it any time under Settings → General.',
+        'Show the CPU, memory and disk pill in the session header and on the new-session home (disk appears only when it runs hot). Re-enable it any time under Settings → General.',
     }
 
     /* ------------------------------------------------------------------ *
@@ -499,8 +507,44 @@ window.__ModuleLoader__.load({
       return 'ok'
     }
 
-    function combinedTone(cpuPct, memoryPct, stale) {
-      const tones = [toneFor(cpuPct), toneFor(memoryPct)]
+    /**
+     * The three pressure metrics, in the order the panel shows them. `key`
+     * identifies a metric; `labelKey` names it in the dictionary.
+     */
+    function metricSnapshot(cpuPct, memoryPct, diskPct) {
+      return [
+        { key: 'cpu', labelKey: 'cpu', pct: cpuPct },
+        { key: 'memory', labelKey: 'memory', pct: memoryPct },
+        { key: 'disk', labelKey: 'disk', pct: diskPct },
+      ]
+    }
+
+    const TONE_RANK = { idle: -1, ok: 0, warn: 1, danger: 2 }
+
+    /**
+     * The metric that should speak first: highest severity band wins, and
+     * inside one band the higher percentage wins. A metric without a value
+     * never becomes the worst one.
+     */
+    function worstMetric(metrics) {
+      let worst = null
+      for (const metric of metrics) {
+        if (!Number.isFinite(metric.pct)) continue
+        if (worst === null) {
+          worst = metric
+          continue
+        }
+        const rank = TONE_RANK[toneFor(metric.pct)]
+        const worstRank = TONE_RANK[toneFor(worst.pct)]
+        if (rank > worstRank || (rank === worstRank && metric.pct > worst.pct)) {
+          worst = metric
+        }
+      }
+      return worst
+    }
+
+    function combinedTone(cpuPct, memoryPct, diskPct, stale) {
+      const tones = [toneFor(cpuPct), toneFor(memoryPct), toneFor(diskPct)]
       if (tones.includes('danger')) return 'danger'
       if (tones.includes('warn')) return 'warn'
       if (stale) return 'warn'
@@ -697,6 +741,18 @@ window.__ModuleLoader__.load({
           ? `${fmtBytes(cgroup.memoryUsedBytes)} / ${fmtBytes(cgroup.memoryLimitBytes)}`
           : fmtBytes(cgroup.memoryLimitBytes)
         : null
+      // Only a warning or danger metric earns the pressure line; a stale
+      // snapshot is a freshness problem, not a capacity one.
+      const worst = worstMetric(
+        metricSnapshot(
+          finiteOrNull(cpu.usagePct),
+          finiteOrNull(memory?.usedPct),
+          finiteOrNull(disk?.usedPct),
+        ),
+      )
+      const worstTone = worst ? toneFor(worst.pct) : 'idle'
+      const pressure =
+        worst && (worstTone === 'warn' || worstTone === 'danger') ? worst : null
 
       return h(
         React.Fragment,
@@ -704,6 +760,21 @@ window.__ModuleLoader__.load({
         h(PanelHeader, { t, data, error, stale }),
         error && error.code !== 'warming'
           ? h(ErrorBanner, { t, error, onRetry })
+          : null,
+        pressure
+          ? h(
+              'div',
+              { className: `dsh-hm-pressure dsh-hm-tone-${worstTone}` },
+              h('span', { className: 'dsh-hm-pressure-key' }, t('pressureLead')),
+              h(
+                'span',
+                { className: 'dsh-hm-pressure-value' },
+                `${t(pressure.labelKey)} ${fmtPct(pressure.pct)}`,
+                pressure.key === 'disk' && disk
+                  ? ` · ${t('freeLeft', { free: fmtBytes(disk.freeBytes) })}`
+                  : '',
+              ),
+            )
           : null,
         h(
           'div',
@@ -1085,13 +1156,28 @@ window.__ModuleLoader__.load({
 
       const cpuPct = finiteOrNull(data?.cpu?.usagePct)
       const memoryPct = finiteOrNull(data?.memory?.usedPct)
+      const diskPct = finiteOrNull(data?.disk?.usedPct)
       const stale =
         Boolean(error) || Boolean(data?.stale) || status === 'error' || (data && isStale(data))
       const tone = !data && status === 'error'
         ? 'danger'
-        : combinedTone(cpuPct, memoryPct, Boolean(stale && data))
+        : combinedTone(cpuPct, memoryPct, diskPct, Boolean(stale && data))
+      const metrics = metricSnapshot(cpuPct, memoryPct, diskPct)
+      const worst = data ? worstMetric(metrics) : null
+      const worstTone = worst ? toneFor(worst.pct) : 'idle'
+      const diskTone = toneFor(diskPct)
+      // Disk has no permanent seat in the pill; it only appears when it is
+      // itself an offender, so a hot filesystem cannot hide behind a green dot.
+      const showDisk = diskTone === 'warn' || diskTone === 'danger'
+      const worstText = worst ? `${t(worst.labelKey)} ${fmtPct(worst.pct)}` : ''
+      const restText = metrics
+        .filter(metric => metric !== worst && Number.isFinite(metric.pct))
+        .map(metric => `${t(metric.labelKey)} ${fmtPct(metric.pct)}`)
+        .join(t('joinList'))
       const label = data
-        ? t('pillLabel', { cpu: fmtPct(cpuPct), memory: fmtPct(memoryPct) })
+        ? worst && (worstTone === 'warn' || worstTone === 'danger') && restText !== ''
+          ? t('pillLabelWorst', { worst: worstText, rest: restText })
+          : t('pillLabel', { cpu: fmtPct(cpuPct), memory: fmtPct(memoryPct) })
         : status === 'error'
           ? t('pillError')
           : t('pillLoading')
@@ -1150,15 +1236,40 @@ window.__ModuleLoader__.load({
             'span',
             { className: 'dsh-hm-pair' },
             h('span', { className: 'dsh-hm-key' }, t('cpu')),
-            h('span', { className: 'dsh-hm-value' }, fmtPct(cpuPct)),
+            h(
+              'span',
+              { className: `dsh-hm-value dsh-hm-tone-text dsh-hm-tone-${toneFor(cpuPct)}` },
+              fmtPct(cpuPct),
+            ),
           ),
           h('span', { className: 'dsh-hm-sep', 'aria-hidden': 'true' }),
           h(
             'span',
             { className: 'dsh-hm-pair' },
             h('span', { className: 'dsh-hm-key' }, t('memoryShort')),
-            h('span', { className: 'dsh-hm-value' }, fmtPct(memoryPct)),
+            h(
+              'span',
+              { className: `dsh-hm-value dsh-hm-tone-text dsh-hm-tone-${toneFor(memoryPct)}` },
+              fmtPct(memoryPct),
+            ),
           ),
+          showDisk
+            ? h(
+                React.Fragment,
+                null,
+                h('span', { className: 'dsh-hm-sep', 'aria-hidden': 'true' }),
+                h(
+                  'span',
+                  { className: 'dsh-hm-pair' },
+                  h('span', { className: 'dsh-hm-key' }, t('disk')),
+                  h(
+                    'span',
+                    { className: `dsh-hm-value dsh-hm-tone-text dsh-hm-tone-${diskTone}` },
+                    fmtPct(diskPct),
+                  ),
+                ),
+              )
+            : null,
         ),
         panel,
       )
@@ -1238,8 +1349,6 @@ window.__ModuleLoader__.load({
 @media (hover:hover){.dsh-hm-pill:hover{background:var(--dsw-alias-interactive-bg-hover,color-mix(in srgb,currentColor 8%,transparent))}}
 .dsh-hm-pill[data-open="true"]{background:var(--dsw-alias-interactive-bg-hover,color-mix(in srgb,currentColor 8%,transparent))}
 .dsh-hm-pill:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary,currentColor);outline-offset:2px}
-.dsh-hm-pill[data-tone="danger"] .dsh-hm-value{color:var(--dsw-alias-state-error-primary,inherit)}
-.dsh-hm-pill[data-tone="warn"] .dsh-hm-value{color:var(--dsw-alias-state-warn-secondary,inherit)}
 .dsh-hm-dot{flex:none;width:6px;height:6px;border-radius:50%;background:var(--dsw-alias-state-idle-primary,currentColor)}
 .dsh-hm-dot.dsh-hm-tone-ok{background:var(--dsw-alias-state-success-primary,currentColor)}
 .dsh-hm-dot.dsh-hm-tone-warn{background:var(--dsw-alias-state-warn-primary,currentColor)}
@@ -1256,6 +1365,11 @@ window.__ModuleLoader__.load({
 .dsh-hm-head-main{min-width:0}
 .dsh-hm-title{font-size:12.5px;font-weight:600;letter-spacing:.01em}
 .dsh-hm-sub{margin-top:2px;font-size:10.5px;opacity:.56;font-variant-numeric:tabular-nums;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dsh-hm-pressure{display:flex;align-items:baseline;gap:5px;margin-top:8px;padding:5px 8px;border-radius:var(--dsw-radius-sm,6px);background:color-mix(in srgb,currentColor 6%,transparent);font-size:10.5px;line-height:1.5;font-variant-numeric:tabular-nums}
+.dsh-hm-pressure-key{flex:none;opacity:.6}
+.dsh-hm-pressure-value{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:550}
+.dsh-hm-pressure.dsh-hm-tone-warn .dsh-hm-pressure-value{color:var(--dsw-alias-state-warn-secondary,var(--dsw-alias-state-warn-primary,#d29922))}
+.dsh-hm-pressure.dsh-hm-tone-danger .dsh-hm-pressure-value{color:var(--dsw-alias-state-error-primary,#f85149)}
 .dsh-hm-badge{flex:none;padding:1px 6px;border-radius:999px;font-size:10px;line-height:15px;background:color-mix(in srgb,var(--dsw-alias-state-warn-primary,#d29922) 14%,transparent);color:var(--dsw-alias-state-warn-secondary,var(--dsw-alias-state-warn-primary,#d29922))}
 .dsh-hm-badge-muted{background:color-mix(in srgb,currentColor 8%,transparent);color:inherit;opacity:.6}
 .dsh-hm-label{font-size:10.5px;line-height:1.4;letter-spacing:.02em;opacity:.62}

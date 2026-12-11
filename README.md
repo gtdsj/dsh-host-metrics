@@ -30,7 +30,13 @@ DSH already reports what a session costs. This plugin answers a different, local
 
 Requires DSH `0.2.2-rc.5` or newer on the 0.2 line, Node `24.9.0+` (DSH's own floor), and `pnpm` on `PATH` — `dsh plugin` delegates installation to pnpm.
 
-From a checkout of this repository:
+From npm:
+
+```sh
+dsh plugin --profile web add dsh-host-metrics
+```
+
+From a checkout of this repository (development):
 
 ```sh
 dsh plugin --profile web add /absolute/path/to/dsh-host-metrics
@@ -48,18 +54,16 @@ Remove it with:
 dsh plugin --profile web remove dsh-host-metrics
 ```
 
-> The package is not on npm yet. `dsh plugin --profile web add dsh-host-metrics` will work after publication; until then, use the checkout path.
-
 ## What it shows
 
-The pill stays deliberately small: a severity dot plus CPU and memory. Everything else is one hover away.
+The pill stays deliberately small: a severity dot, CPU and memory, plus the disk reading when the disk itself is running hot. Everything else is one hover away.
 
 | Area | Default pill | Hover panel | Source and notes |
 |---|---|---|---|
 | CPU | `CPU 12%` | total, core count, 0–100 sparkline | `os.cpus()` deltas; first sample is a baseline |
 | Memory | `MEM 43%` | used / total, available, meter, sparkline | `/proc/meminfo`; falls back to `os.totalmem()` on macOS/Windows |
 | Swap | — | used / total when swap exists | `/proc/meminfo` |
-| Disk | — | used % of the configured filesystem | `statfs(diskPath)` (default: DSH's cwd) |
+| Disk | `Disk 95%` when hot | used % of the configured filesystem | `statfs(diskPath)` (default: DSH's cwd) |
 | Network | — | down / up rates for non-loopback interfaces | `/proc/net/dev` deltas (Linux) |
 | Load | — | 1 / 5 / 15 min, plus load-per-core hint | `os.loadavg()` (not on Windows) |
 | Uptime | — | host uptime and DSH process uptime | `os.uptime()`, `process.uptime()` |
@@ -68,7 +72,7 @@ The pill stays deliberately small: a severity dot plus CPU and memory. Everythin
 | Temperature | — | hottest thermal zone | `/sys/class/thermal` (Linux) |
 | Container | — | cgroup CPU quota / memory limit | cgroup v2 then v1 (Linux) |
 
-Tone thresholds are fixed: `< 75%` normal, `75–89%` warning, `≥ 90%` danger. The pill uses the worst tone among CPU, memory, and disk.
+Tone thresholds are fixed: `< 75%` normal, `75–89%` warning, `≥ 90%` danger. The pill uses the worst tone among CPU, memory, and disk. When a reading enters warning or danger, the panel opens with a **Worst:** line that names the most urgent metric (and how much disk is left), and the accessible pill label leads with the same metric.
 
 ## Interaction
 
@@ -89,7 +93,7 @@ The widget is designed for small hosts (2 vCPU / 2 GB is enough for DSH itself; 
 - **No extra process, no daemon.** The sampler runs inside the existing DSH Host process and reads `os`, `/proc`, and `/sys` directly.
 - **CPU:** measured at **~1.5 ms of CPU per sample** on a 2-vCPU Linux host. At the default 2 s interval that is **~0.04% of both cores** (`0.5 samples/s × 1.5 ms`). Raising `intervalMs` to 5000 halves it.
 - **Network:** one payload of **~1 KB** per request. One visible tab at the default interval is about **1.8 MB per hour**; polling stops while the page is hidden.
-- **Memory:** no history buffer and no disk writes. The snapshot is one small JSON object (~1 KB); the client module is ~44 KB, loaded once from the DSH origin.
+- **Memory:** no history buffer and no disk writes. The snapshot is one small JSON object (~1 KB); the client module is ~57 KB, loaded once from the DSH origin.
 - These numbers are from the author's Linux host; exact readings vary with kernel and filesystem, but the order of magnitude is the same on any 2-core box.
 
 ## Configuration

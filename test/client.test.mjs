@@ -184,6 +184,10 @@ test('registers the session pill, the blank-home seat and the settings switch', 
     assert.ok(dictionary.cpu, `${locale} keeps the pill copy`)
     assert.ok(dictionary.settingTitle, `${locale} names the display switch`)
     assert.match(dictionary.settingDescription, /设置|Settings/, `${locale} names the way back on`)
+    assert.match(dictionary.pillLabelWorst, /\{worst\}/, `${locale} names the worst metric first`)
+    assert.match(dictionary.pillLabelWorst, /\{rest\}/, `${locale} keeps the remaining metrics`)
+    assert.ok(dictionary.pressureLead, `${locale} labels the pressure strip`)
+    assert.ok(dictionary.freeLeft.includes('{free}'), `${locale} formats free disk space`)
   }
 
   assert.equal(slots.length, 3)
@@ -223,6 +227,35 @@ test('installs exactly one scoped style element covering every seat', () => {
   assert.match(style.textContent, /\.dsh-hm-pill/)
   assert.match(style.textContent, /\.dsh-hm-hero-seat/)
   assert.match(style.textContent, /\.dsh-hm-switch\[aria-checked="true"\]/)
+  assert.match(style.textContent, /\.dsh-hm-pressure/)
+  assert.match(style.textContent, /\.dsh-hm-pressure\.dsh-hm-tone-danger/)
+})
+
+test('the pill tone and worst-first helpers include disk', () => {
+  // Evaluate the shipped helper text itself: the bug this guards against was
+  // a disk reading that never reached the combined tone.
+  const start = source.indexOf('function toneFor')
+  const end = source.indexOf('function errorText')
+  assert.ok(start > 0 && end > start, 'helper block is where the test expects it')
+  const helpers = new Function(
+    `${source.slice(start, end)}\nreturn { metricSnapshot, worstMetric, combinedTone }`,
+  )()
+
+  assert.equal(helpers.combinedTone(10, 20, 95, false), 'danger')
+  assert.equal(helpers.combinedTone(10, 20, 80, false), 'warn')
+  assert.equal(helpers.combinedTone(10, 20, 60, false), 'ok')
+  assert.equal(helpers.combinedTone(10, 20, 60, true), 'warn', 'stale data still warns')
+
+  const worst = values => helpers.worstMetric(helpers.metricSnapshot(...values))
+  assert.equal(worst([10, 20, 95]).key, 'disk', 'a hot disk outranks healthy CPU/memory')
+  assert.equal(worst([92, 96, 60]).key, 'memory', 'inside one band the higher percentage wins')
+  assert.equal(worst([90, 89, 60]).key, 'cpu', 'danger outranks warning regardless of order')
+  assert.equal(worst([null, null, null]), null, 'missing readings are never the worst')
+
+  assert.match(source, /combinedTone\(cpuPct, memoryPct, diskPct, Boolean\(stale && data\)\)/)
+  assert.match(source, /pillLabelWorst/)
+  assert.match(source, /showDisk = diskTone === 'warn' \|\| diskTone === 'danger'/)
+  assert.match(source, /pressure\.key === 'disk'[\s\S]*freeLeft/)
 })
 
 test('the settings switch shows the stored state and writes the off value', () => {
