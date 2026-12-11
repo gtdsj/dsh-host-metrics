@@ -13,6 +13,11 @@ window.__ModuleLoader__.load({
     const FETCH_TIMEOUT_MS = 5000
     const BACKOFF_MAX_MS = 15000
     const HISTORY_LIMIT = 30
+    /**
+     * localStorage key of the display switch. Absent means shown; only the
+     * off state is stored so the default needs no first visit to settle.
+     */
+    const VISIBILITY_KEY = 'dsh.host-metrics.visible'
 
     const zh = {
       cpu: 'CPU',
@@ -59,6 +64,9 @@ window.__ModuleLoader__.load({
       notAvailable: '不可用',
       node: 'Node {version} · {platform} {release}',
       missing: '无数据',
+      settingTitle: '主机资源显示',
+      settingDescription:
+        '在会话头部和新会话首页显示 CPU 与内存胶囊。关闭后随时可在「设置 → 通用」重新开启。',
     }
 
     const en = {
@@ -106,6 +114,9 @@ window.__ModuleLoader__.load({
       notAvailable: 'n/a',
       node: 'Node {version} · {platform} {release}',
       missing: 'no data',
+      settingTitle: 'Host metrics display',
+      settingDescription:
+        'Show the CPU and memory pill in the session header and on the new-session home. Re-enable it any time under Settings → General.',
     }
 
     /* ------------------------------------------------------------------ *
@@ -295,10 +306,93 @@ window.__ModuleLoader__.load({
       return [...series, point].slice(-HISTORY_LIMIT)
     }
 
-    function useSnapshot() {
+    function useSnapshot(enabled) {
       const [, rerender] = React.useReducer(count => count + 1, 0)
-      React.useEffect(() => subscribe(() => rerender()), [])
+      React.useEffect(() => {
+        // A hidden trigger keeps its last snapshot but stops the shared poll
+        // loop once it was the only subscriber.
+        if (!enabled) return undefined
+        return subscribe(() => rerender())
+      }, [enabled])
       return store.snapshot
+    }
+
+    /* ------------------------------------------------------------------ *
+     * Display switch: client-owned because it decides what this browser
+     * draws, not what the Host samples. The switch lives in Settings, so
+     * turning the pill off can never hide the way back on.
+     * ------------------------------------------------------------------ */
+
+    const display = {
+      value: readStoredVisible(),
+      listeners: new Set(),
+    }
+
+    function readStoredVisible() {
+      try {
+        if (typeof localStorage === 'undefined') return true
+        return localStorage.getItem(VISIBILITY_KEY) !== '0'
+      } catch {
+        return true
+      }
+    }
+
+    function notifyDisplay() {
+      for (const listener of [...display.listeners]) {
+        try {
+          listener()
+        } catch (error) {
+          console.warn('[host-metrics] display listener failed', error)
+        }
+      }
+    }
+
+    function setVisible(next) {
+      const value = Boolean(next)
+      if (value === display.value) return
+      display.value = value
+      try {
+        if (typeof localStorage !== 'undefined') {
+          if (value) localStorage.removeItem(VISIBILITY_KEY)
+          else localStorage.setItem(VISIBILITY_KEY, '0')
+        }
+      } catch {
+        // A browser that refuses local storage still gets the switch for this tab.
+      }
+      notifyDisplay()
+    }
+
+    function subscribeDisplay(listener) {
+      display.listeners.add(listener)
+      return () => {
+        display.listeners.delete(listener)
+      }
+    }
+
+    /** Another tab flipped the switch: adopt its value before notifying. */
+    function syncStoredVisible() {
+      const value = readStoredVisible()
+      if (value === display.value) return
+      display.value = value
+      notifyDisplay()
+    }
+
+    function useVisible() {
+      const [value, setValue] = React.useState(display.value)
+      React.useEffect(() => {
+        setValue(display.value)
+        const stop = subscribeDisplay(() => setValue(display.value))
+        const onStorage = event => {
+          if (typeof event?.key === 'string' && event.key !== VISIBILITY_KEY) return
+          syncStoredVisible()
+        }
+        if (typeof window !== 'undefined') window.addEventListener('storage', onStorage)
+        return () => {
+          stop()
+          if (typeof window !== 'undefined') window.removeEventListener('storage', onStorage)
+        }
+      }, [])
+      return value
     }
 
     /* ------------------------------------------------------------------ *
@@ -814,7 +908,8 @@ window.__ModuleLoader__.load({
 
     function HostMetrics(props) {
       const t = makeTranslate(props?.t)
-      const snapshot = useSnapshot()
+      const visible = useVisible()
+      const snapshot = useSnapshot(visible)
       const { data, error, status } = snapshot
 
       const [open, setOpen] = React.useState(false)
@@ -984,6 +1079,10 @@ window.__ModuleLoader__.load({
         }
       }, [])
 
+      // Every hook above runs unconditionally; the hidden state only drops the
+      // trigger and its open panel.
+      if (!visible) return null
+
       const cpuPct = finiteOrNull(data?.cpu?.usagePct)
       const memoryPct = finiteOrNull(data?.memory?.usedPct)
       const stale =
@@ -1066,6 +1165,70 @@ window.__ModuleLoader__.load({
     }
 
     /* ------------------------------------------------------------------ *
+     * Empty-state seat and settings switch
+     * ------------------------------------------------------------------ */
+
+    /**
+     * The same pill, seated over the blank home of a standalone Conversation.
+     * The frame layer stays layout-neutral, so the seat is absolutely
+     * positioned against the Conversation root the host keeps positioned.
+     */
+    function HeroMetricsSeat(props) {
+      const visible = useVisible()
+      if (!visible) return null
+      return h(
+        'div',
+        { className: 'dsh-hm-hero-seat' },
+        h(HostMetrics, { t: props?.t }),
+      )
+    }
+
+    /**
+     * Wrap the Conversation scroll body. The seat only exists on the blank
+     * home; `children` renders exactly once and keeps its layout role.
+     */
+    function HeroFrameLayer(props) {
+      return h(
+        'div',
+        { className: 'dsh-hm-hero-layer' },
+        props?.children,
+        props?.hero === true ? h(HeroMetricsSeat, { t: props?.t }) : null,
+      )
+    }
+
+    /**
+     * The display switch under Settings → General. This row is the way back
+     * on after the pill is hidden, so it must live outside the pill itself.
+     */
+    function VisibilitySwitch(props) {
+      const t = makeTranslate(props?.t)
+      const visible = useVisible()
+      const label = t('settingTitle')
+      return h(
+        'div',
+        { className: 'dsh-hm-setting' },
+        h(
+          'div',
+          { className: 'dsh-hm-setting-text' },
+          h('div', { className: 'dsh-hm-setting-title' }, label),
+          h('div', { className: 'dsh-hm-setting-desc' }, t('settingDescription')),
+        ),
+        h(
+          'button',
+          {
+            type: 'button',
+            role: 'switch',
+            className: 'dsh-hm-switch',
+            'aria-checked': visible ? 'true' : 'false',
+            'aria-label': label,
+            onClick: () => setVisible(!visible),
+          },
+          h('span', { className: 'dsh-hm-switch-knob', 'aria-hidden': 'true' }),
+        ),
+      )
+    }
+
+    /* ------------------------------------------------------------------ *
      * Styles
      * ------------------------------------------------------------------ */
 
@@ -1139,7 +1302,21 @@ window.__ModuleLoader__.load({
 .dsh-hm-foot{display:flex;justify-content:space-between;gap:10px;margin-top:10px;padding-top:8px;border-top:.5px solid var(--dsw-alias-border-l1,currentColor);font-size:10px;line-height:1.4;opacity:.5}
 .dsh-hm-foot span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .dsh-hm-foot-hint{flex:none;opacity:.9}
-@media (prefers-reduced-motion:reduce){.dsh-hm-panel{animation:none}.dsh-hm-fill{transition:none}.dsh-hm-skeleton{animation:none}}
+@media (prefers-reduced-motion:reduce){.dsh-hm-panel{animation:none}.dsh-hm-fill{transition:none}.dsh-hm-skeleton{animation:none}.dsh-hm-switch,.dsh-hm-switch-knob{transition:none}}
+.dsh-hm-hero-layer{display:contents}
+.dsh-hm-hero-seat{position:absolute;top:12px;right:16px;z-index:1;display:flex;align-items:center;justify-content:flex-end}
+.dsh-hm-hero-seat .dsh-hm-root{height:auto}
+.dsh-hm-setting{display:flex;align-items:center;justify-content:space-between;gap:24px;padding:16px 0;border-bottom:.5px solid var(--dsw-alias-border-l2,color-mix(in srgb,currentColor 18%,transparent))}
+.dsh-hm-setting-text{min-width:0}
+.dsh-hm-setting-title{font-size:14px;line-height:20px;color:var(--dsw-alias-label-primary,inherit)}
+.dsh-hm-setting-desc{margin-top:4px;color:var(--dsw-alias-label-secondary,inherit);font-size:12px;line-height:18px}
+.dsh-hm-switch{box-sizing:border-box;flex:none;display:inline-flex;align-items:center;width:36px;height:20px;margin:0;padding:2px;border:0;border-radius:999px;background:var(--dsw-alias-interactive-bg-active,color-mix(in srgb,currentColor 16%,transparent));cursor:pointer;appearance:none;-webkit-appearance:none;transition:background-color .12s ease}
+.dsh-hm-switch[aria-checked="true"]{background:var(--dsw-alias-state-business-primary,var(--dsw-alias-brand-primary,currentColor))}
+.dsh-hm-switch:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary,currentColor);outline-offset:2px}
+/* The knob carries absolute contrast on both the grey off-track and the accent
+   on-track, so it keeps the neutral white static token rather than a theme alias. */
+.dsh-hm-switch-knob{display:block;width:16px;height:16px;border-radius:50%;background:var(--dsw-static-neutral-bluish-00,#fff);box-shadow:0 1px 2px rgba(0,0,0,.25);transition:transform .12s ease}
+.dsh-hm-switch[aria-checked="true"] .dsh-hm-switch-knob{transform:translateX(16px)}
 `
 
     function installStyles() {
@@ -1170,6 +1347,28 @@ window.__ModuleLoader__.load({
             locale: 'host-metrics',
           },
           HostMetrics,
+        ),
+      )
+      ctx.slots.inject('conversation.hero.frame', () =>
+        ctx.slots.register(
+          {
+            name: 'conversation.hero.frame',
+            id: 'host-metrics-hero',
+            order: 20,
+            locale: 'host-metrics',
+          },
+          HeroFrameLayer,
+        ),
+      )
+      ctx.slots.inject('settings.general.item', () =>
+        ctx.slots.register(
+          {
+            name: 'settings.general.item',
+            id: 'host-metrics',
+            order: 30,
+            locale: 'host-metrics',
+          },
+          VisibilitySwitch,
         ),
       )
     }
