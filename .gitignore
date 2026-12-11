@@ -10,3 +10,6 @@ coverage/
 *.tgz
 # local packaging cache
 .tmp/
+
+# local push credential (repo-scoped deploy key)
+.ssh/
