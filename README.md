@@ -120,6 +120,8 @@ Changing `intervalMs` affects the host sampler. The client asks for a fresh payl
 | macOS | yes | yes | — | — | — |
 | Windows | yes | — | — | — | — |
 
+macOS memory is estimated from `os.freemem()`; file cache counts as used, so the percentage is usually higher than Activity Monitor's memory-used figure. Windows disk stats use `fs.statfs`; if the runtime or filesystem cannot provide them, the disk row is hidden instead of failing the sample.
+
 CPU percentages need two samples ~500 ms apart, so the first payload after boot has `usagePct: null`. That is expected and resolves on the next tick.
 
 ## Development

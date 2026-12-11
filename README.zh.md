@@ -121,6 +121,8 @@ Host 侧独立采样；`GET /api/host-metrics` 是仅限本机所有者（owner-
 | macOS | 是 | 是 | — | — | — |
 | Windows | 是 | — | — | — | — |
 
+macOS 的内存来自 `os.freemem()` 估算，文件缓存会算作已用，百分比通常高于“活动监视器”的已用内存；Windows 磁盘使用 `fs.statfs`，运行时或文件系统不支持时该行隐藏，不影响整次采样。
+
 CPU 百分比需要相隔约 500 ms 的两次采样，所以启动后的第一份负载里 `usagePct` 为 `null`；这是预期行为，下一次 tick 就会恢复。
 
 ## 开发
