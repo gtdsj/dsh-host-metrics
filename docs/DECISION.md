@@ -125,4 +125,4 @@
 
 Host 采样器、精确路由、客户端药丸/面板、bundle patch、31 个测试与双语文档已完成；`npm test` 通过。公开仓库已创建并推送：`https://github.com/gtdsj/dsh-host-metrics`（已验证 `private: false`，CI 通过）。已在隔离的 web 模板 profile 完成安装冒烟：`dsh plugin add` 成功、`dsh --dump-config` 出现 `# == dsh-host-metrics` 层、启动后 `GET /api/host-metrics` 返回 200（约 1 KB 负载）、客户端 `dsh-host-metrics/client.js` 被页面自动发现。用户实际使用的 `web` profile 已安装（pnpm 11，link 依赖，`--dump-config` 出现 `# == dsh-host-metrics` 层）。运行中的 DSH Web 未重启即热加载了插件，顶栏药丸与展开面板已在真实浏览器中确认显示；DSH 进程仍为 2026-12-09 启动的原进程。
 
-2026-12-11 补记：药丸与面板已改为文档承诺的口径——严重度纳入磁盘，任一读数进入警告/危险时面板顶部显示“最紧张：”，药丸只在该项为磁盘时补磁盘读数；`npm pack/publish --dry-run` 通过（tarball 36 kB，11 个文件）。0.1.0 的实际 npm 发布待本机 npm 认证后执行。
+2026-12-11 补记：药丸与面板已改为文档承诺的口径——严重度纳入磁盘，任一读数进入警告/危险时面板顶部显示“最紧张：”，药丸只在该项为磁盘时补磁盘读数；`npm pack/publish --dry-run` 通过（tarball 36 kB，11 个文件）。0.1.0 已于 2026-12-11 发布到 npm：`npm view dsh-host-metrics` 的 `latest` 为 0.1.0，shasum `ad9921257e21d03396f903e33af57fa09c9f18f3`，tarball 36.2 kB / 11 个文件。因 npm 要求账号 2FA，直发受 2FA-bypass 令牌限制，改用 staged publishing 暂存后由维护者批准；npm registry 保留 `0.0.0-stage` 占位版本。
