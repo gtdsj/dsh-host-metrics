@@ -6,21 +6,9 @@
 
 A top-bar host metrics widget for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness). It shows the machine that runs the DSH Host — not a sandbox, not this browser tab — as a compact pill in the conversation header, and expands into a detail panel on hover.
 
-```text
-Conversation header:   ...   (  CPU 12% · MEM 43% )   [ Model ▾ ]
-                                      │ hover / click
-                                      ▼
-                        ┌──────────────────────────────┐
-                        │ CPU                     12%  │
-                        │ ▁▂▁▃▂▁▁▂▃▂▁▁▂▁▃▂▁▁▂▃▁▂▁▁▂▃▂ │
-                        │ Memory                  43%  │
-                        │ ████████████░░░░░░░░░░░░░    │
-                        │ Disk (/)                61%  │
-                        │ Network   ↓ 1.2 MB/s  ↑ 84 KB/s│
-                        │ Load 1/5/15   0.42 · 0.55 · 0.61│
-                        │ Uptime, Node, chip, temp, PID │
-                        └──────────────────────────────┘
-```
+![Host metrics pill and expanded panel in the DSH session header](assets/host-metrics-1.png)
+
+*The pill sits in the session header; hover opens the panel. Screenshot from a live 2-vCPU Linux host.*
 
 ## Why
 

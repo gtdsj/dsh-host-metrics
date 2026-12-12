@@ -17,6 +17,7 @@
     "src",
     "cordis.patch.yml",
     "icon.svg",
+    "assets",
     "docs",
     "README.md",
     "README.zh.md",
