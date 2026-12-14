@@ -1591,6 +1591,14 @@ window.__ModuleLoader__.load({
       )
     }
 
+    /**
+     * One titled General Settings group holding the three host-metrics
+     * preferences, so they no longer mix into the default Preferences group.
+     */
+    function HostMetricsGroup({ renderSlot }) {
+      return renderSlot('settings.general.group.host-metrics.item', {})
+    }
+
     /* ------------------------------------------------------------------ *
      * Styles
      * ------------------------------------------------------------------ */
@@ -1741,10 +1749,26 @@ window.__ModuleLoader__.load({
           HeroFrameLayer,
         ),
       )
-      ctx.slots.inject('settings.general.item', () => {
+      const t = ctx.locale.bind('host-metrics')
+      ctx.slots.inject('settings.general.group', () =>
+        ctx.slots.register(
+          {
+            name: 'settings.general.group',
+            id: 'host-metrics',
+            order: 15,
+            locale: 'host-metrics',
+            label: () => t('panelLabel'),
+            children: {
+              'settings.general.group.host-metrics.item': { kind: 'list', scope: 'root' },
+            },
+          },
+          HostMetricsGroup,
+        ),
+      )
+      ctx.slots.inject('settings.general.group.host-metrics.item', () => {
         const stopSwitch = ctx.slots.register(
           {
-            name: 'settings.general.item',
+            name: 'settings.general.group.host-metrics.item',
             id: 'host-metrics',
             order: 30,
             locale: 'host-metrics',
@@ -1753,7 +1777,7 @@ window.__ModuleLoader__.load({
         )
         const stopRefresh = ctx.slots.register(
           {
-            name: 'settings.general.item',
+            name: 'settings.general.group.host-metrics.item',
             id: 'host-metrics-refresh',
             order: 31,
             locale: 'host-metrics',
@@ -1762,7 +1786,7 @@ window.__ModuleLoader__.load({
         )
         const stopProcess = ctx.slots.register(
           {
-            name: 'settings.general.item',
+            name: 'settings.general.group.host-metrics.item',
             id: 'host-metrics-process',
             order: 32,
             locale: 'host-metrics',

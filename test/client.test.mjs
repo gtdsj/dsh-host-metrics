@@ -161,7 +161,10 @@ test('registers the session pill, the blank-home seat and the settings switch', 
   const injected = []
   const ctx = {
     effect(fn) { return fn() },
-    locale: { register(id, dictionaries) { locales.push({ id, dictionaries }) } },
+    locale: {
+      register(id, dictionaries) { locales.push({ id, dictionaries }) },
+      bind() { return key => key },
+    },
     slots: {
       inject(name, callback) {
         injected.push(name)
@@ -178,7 +181,8 @@ test('registers the session pill, the blank-home seat and the settings switch', 
   assert.deepEqual(injected, [
     'conversation.session.header.utilities',
     'conversation.hero.frame',
-    'settings.general.item',
+    'settings.general.group',
+    'settings.general.group.host-metrics.item',
   ])
   assert.equal(locales.length, 1)
   assert.equal(locales[0].id, 'host-metrics')
@@ -204,7 +208,7 @@ test('registers the session pill, the blank-home seat and the settings switch', 
     assert.ok(dictionary.secondsOption.includes('{n}'), `${locale} formats a refresh interval`)
   }
 
-  assert.equal(slots.length, 5)
+  assert.equal(slots.length, 6)
   // Meta objects come from another VM realm, so compare their plain data.
   assert.deepEqual(
     JSON.parse(JSON.stringify(slots.map(slot => slot.meta))),
@@ -222,19 +226,28 @@ test('registers the session pill, the blank-home seat and the settings switch', 
         locale: 'host-metrics',
       },
       {
-        name: 'settings.general.item',
+        name: 'settings.general.group',
+        id: 'host-metrics',
+        order: 15,
+        locale: 'host-metrics',
+        children: {
+          'settings.general.group.host-metrics.item': { kind: 'list', scope: 'root' },
+        },
+      },
+      {
+        name: 'settings.general.group.host-metrics.item',
         id: 'host-metrics',
         order: 30,
         locale: 'host-metrics',
       },
       {
-        name: 'settings.general.item',
+        name: 'settings.general.group.host-metrics.item',
         id: 'host-metrics-refresh',
         order: 31,
         locale: 'host-metrics',
       },
       {
-        name: 'settings.general.item',
+        name: 'settings.general.group.host-metrics.item',
         id: 'host-metrics-process',
         order: 32,
         locale: 'host-metrics',
@@ -309,7 +322,7 @@ test('the settings switch shows the stored state and writes the off value', () =
   const { entry, localStorage } = loadClient()
   const react = fakeReact()
   const plugin = entry.factory(id => (id === 'react' ? react : { createPortal: node => node }))
-  const switchSeat = findSeat(plugin, 'settings.general.item')
+  const switchSeat = findSeat(plugin, 'settings.general.group.host-metrics.item')
 
   const row = react.render(switchSeat.component, {})
   expectClass(row, 'dsh-hm-setting')
@@ -341,7 +354,7 @@ test('a hidden display drops the pill on both surfaces but keeps the switch', ()
   assert.equal(react.render(seatElement.type, seatElement.props), null,
     'the seat renders nothing while the display is off')
 
-  const row = react.render(findSeat(plugin, 'settings.general.item').component, {})
+  const row = react.render(findSeat(plugin, 'settings.general.group.host-metrics.item').component, {})
   assert.equal(row.children[1].props['aria-checked'], 'false', 'the way back on stays reachable')
   row.children[1].props.onClick()
   assert.equal(localStorage.getItem(VISIBILITY_KEY), null, 'flipping it back clears the key')
@@ -377,7 +390,7 @@ function findSeat(plugin, slotName) {
   const slots = []
   plugin.apply({
     effect(fn) { return fn() },
-    locale: { register() {} },
+    locale: { register() {}, bind() { return key => key } },
     slots: {
       inject(_name, callback) { callback() },
       register(meta, component) {
@@ -396,7 +409,7 @@ function findSeatById(plugin, slotName, id) {
   const slots = []
   plugin.apply({
     effect(fn) { return fn() },
-    locale: { register() {} },
+    locale: { register() {}, bind() { return key => key } },
     slots: {
       inject(_name, callback) { callback() },
       register(meta, component) {
@@ -458,7 +471,7 @@ test('the ranking row edits the row count', () => {
   })
   const react = fakeReact()
   const plugin = entry.factory(id => (id === 'react' ? react : { createPortal: node => node }))
-  const seat = findSeatById(plugin, 'settings.general.item', 'host-metrics-process')
+  const seat = findSeatById(plugin, 'settings.general.group.host-metrics.item', 'host-metrics-process')
 
   const row = react.render(seat.component, { snapshot: { data: { top: { scanMs: 5000 } } } })
   expectClass(row, 'dsh-hm-setting')
@@ -476,7 +489,7 @@ test('the refresh row caps the shared poll loop and names the Host value', () =>
   const { entry, localStorage } = loadClient()
   const react = fakeReact()
   const plugin = entry.factory(id => (id === 'react' ? react : { createPortal: node => node }))
-  const seat = findSeatById(plugin, 'settings.general.item', 'host-metrics-refresh')
+  const seat = findSeatById(plugin, 'settings.general.group.host-metrics.item', 'host-metrics-refresh')
 
   const row = react.render(seat.component, { snapshot: { data: { intervalMs: 5000 } } })
   expectClass(row, 'dsh-hm-setting')
@@ -495,7 +508,7 @@ test('the ranking row defaults to following the Host', () => {
   const { entry } = loadClient()
   const react = fakeReact()
   const plugin = entry.factory(id => (id === 'react' ? react : { createPortal: node => node }))
-  const seat = findSeatById(plugin, 'settings.general.item', 'host-metrics-process')
+  const seat = findSeatById(plugin, 'settings.general.group.host-metrics.item', 'host-metrics-process')
 
   const row = react.render(seat.component, { snapshot: { data: { top: { scanMs: 2000 } } } })
   const select = row.children[1]
@@ -506,7 +519,7 @@ test('the ranking row stays hidden where the Host cannot rank', () => {
   const { entry } = loadClient()
   const react = fakeReact()
   const plugin = entry.factory(id => (id === 'react' ? react : { createPortal: node => node }))
-  const seat = findSeatById(plugin, 'settings.general.item', 'host-metrics-process')
+  const seat = findSeatById(plugin, 'settings.general.group.host-metrics.item', 'host-metrics-process')
 
   assert.equal(react.render(seat.component, { snapshot: { data: { top: null } } }), null)
   assert.equal(react.render(seat.component, { snapshot: null }), null, 'nothing is shown before the first sample')
