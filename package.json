@@ -1,6 +1,6 @@
 {
   "name": "dsh-host-metrics",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "A top-bar host metrics widget for DeepSeek Harness: CPU, memory, load, disk and network at a glance.",
   "license": "MIT",
   "type": "module",
@@ -38,7 +38,7 @@
   },
   "engines": {
     "node": ">=24.9.0",
-    "dsh": ">=0.2.2-rc.5 <0.3.0"
+    "dsh": ">=0.2.2-rc.5 <0.3.0 || >=0.3.0-rc.1 <0.4.0"
   },
   "scripts": {
     "test": "node --test",
