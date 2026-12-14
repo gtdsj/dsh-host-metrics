@@ -121,7 +121,13 @@
 - 当前证据缺口：已在用户浏览器中确认顶栏药丸与展开面板（截图）；无 macOS/Windows 实机验证；无用户访谈；性能为单机短时采样，不是长时间负载测试。
 - 本记录不构成对需求规模的断言；它只记录在当前证据下，**做一个小边界版本**比不做或做完整监控更合理。
 
-## 10. 落地状态（2026-12-11）
+## 10. macOS 内存采样调整（0.1.2）
+
+旧版仅扣除空闲页，容易高估使用率。0.1.1 通过 `process.availableMemory()` 估算可用量，在一台 24 GB Mac 上显示 59%，同期活动监视器约为 70%。0.1.2 改为扣除 `vm_stat` 的 `free` 和 `file-backed` 两类页。三行实机样本回放结果为 69.7%、69.5%、69.8%，同一时段截图约为 69.9%。仍需验证其他负载和额外进程的开销。
+
+此前仅用 Node API 的约束在 macOS 上放宽。所有客户端共享一个按需运行的 `vm_stat 5` 进程，连续 30 秒没有 GET 请求时停止。异常时保留 0.1.1 的估算作为回退。Linux 和 Windows 沿用既有采样方式。
+
+## 11. 落地状态（2026-12-11）
 
 Host 采样器、精确路由、客户端药丸/面板、bundle patch、31 个测试与双语文档已完成；`npm test` 通过。公开仓库已创建并推送：`https://github.com/gtdsj/dsh-host-metrics`（已验证 `private: false`，CI 通过）。已在隔离的 web 模板 profile 完成安装冒烟：`dsh plugin add` 成功、`dsh --dump-config` 出现 `# == dsh-host-metrics` 层、启动后 `GET /api/host-metrics` 返回 200（约 1 KB 负载）、客户端 `dsh-host-metrics/client.js` 被页面自动发现。用户实际使用的 `web` profile 已安装（pnpm 11，link 依赖，`--dump-config` 出现 `# == dsh-host-metrics` 层）。运行中的 DSH Web 未重启即热加载了插件，顶栏药丸与展开面板已在真实浏览器中确认显示；DSH 进程仍为 2026-12-09 启动的原进程。
 

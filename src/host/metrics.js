@@ -1,15 +1,14 @@
 /**
  * Host resource sampler.
  *
- * Everything here reads the machine that runs the Host process through Node's
- * `os` and `process` APIs, `/proc`, and `/sys`. Sources degrade to null per metric instead
- * of failing the whole sample, so darwin/windows still get CPU, memory, load
- * availability rules, and disk data.
+ * Samples use Node APIs, /proc and /sys. On macOS active readers share
+ * a vm_stat stream. Failures degrade per metric without losing the sample.
  */
 
 import { readdir, readFile, statfs } from 'node:fs/promises'
 import os from 'node:os'
 import process from 'node:process'
+import { VmStatReader } from './vm-stat.js'
 import {
   clamp,
   cpuSnapshot,
@@ -39,12 +38,14 @@ export class MetricsSampler {
   #inFlight = null
   #stopped = true
   #thermalZones = null
+  #vmStat
   #static
 
   /**
    * @param options Sampler options from the plugin config.
    */
-  constructor(options) {
+  constructor(options, vmStat = process.platform === 'darwin' ? new VmStatReader() : null) {
+    this.#vmStat = vmStat
     this.#intervalMs = options.intervalMs
     this.#diskPath = options.diskPath
     this.#includeHostname = options.includeHostname
@@ -79,6 +80,7 @@ export class MetricsSampler {
   /** Stop timers without discarding the last snapshot. */
   stop() {
     this.#stopped = true
+    this.#vmStat?.stop()
     if (this.#timer) clearInterval(this.#timer)
     if (this.#kick) clearTimeout(this.#kick)
     this.#timer = null
@@ -92,11 +94,20 @@ export class MetricsSampler {
   response() {
     if (!this.#snapshot) return null
     const ageMs = Math.max(0, Date.now() - this.#snapshot.sampledAt)
+    const memory = this.#vmStat?.current
     return {
       ...this.#snapshot,
+      ...(memory ? { memory: { ...this.#snapshot.memory, ...memory } } : {}),
       ageMs,
       stale: ageMs > this.#intervalMs * 3,
     }
+  }
+
+  /** Only GET requests keep vm_stat alive. Keep the OS fallback in the snapshot. */
+  async clientResponse() {
+    const total = this.#snapshot?.memory?.totalBytes
+    if (this.#vmStat && !this.#stopped && total) await this.#vmStat.read(total)
+    return this.response()
   }
 
   /**

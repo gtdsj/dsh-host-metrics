@@ -1,9 +1,55 @@
 /**
  * Pure parsers and delta helpers behind the sampler. Kept free of I/O so the
- * Linux text formats can be unit-tested without touching the host.
+ * platform-specific text formats can be tested on any host.
  */
 
 const KIB = 1024
+
+// vm_stat abbreviates counters that overflow their column width in powers of 1000.
+function pageCount(text) {
+  const match = /^(\d+)([KMG]?)$/.exec(text)
+  if (!match) return NaN
+  const scale = { '': 1, K: 1e3, M: 1e6, G: 1e9 }
+  return Number(match[1]) * scale[match[2]]
+}
+
+/** One parser per `vm_stat 5` stream. Headers return undefined, bad rows null. */
+export function createVmStatParser(totalBytes) {
+  let pageSize = 0
+  let freeIndex = -1
+  let fileIndex = -1
+  return line => {
+    const text = line.trim()
+    if (!text) return
+    if (text.startsWith('Mach Virtual Memory Statistics')) {
+      freeIndex = fileIndex = -1
+      const size = Number(/page size of (\d+) bytes/.exec(text)?.[1])
+      pageSize = [4096, 16384].includes(size) ? size : 0
+      if (!pageSize) return null
+      return
+    }
+    const fields = text.split(/\s+/)
+    if (fields.includes('free') || fields.includes('file-backed')) {
+      freeIndex = fields.indexOf('free')
+      fileIndex = fields.indexOf('file-backed')
+      if (freeIndex < 0 || fileIndex < 0) return null
+      return
+    }
+    if (!pageSize || freeIndex < 0 || fileIndex < 0 || !Number.isSafeInteger(totalBytes) || totalBytes <= 0) return null
+    // These are absolute gauges even in interval mode. vm_stat has already
+    // removed speculative pages from free. Do not subtract them again.
+    const freeBytes = pageCount(fields[freeIndex]) * pageSize
+    const cachedBytes = pageCount(fields[fileIndex]) * pageSize
+    const availableBytes = freeBytes + cachedBytes
+    if (!Number.isSafeInteger(availableBytes) || availableBytes > totalBytes) return null
+    const usedBytes = totalBytes - availableBytes
+    return {
+      totalBytes, freeBytes, cachedBytes, availableBytes, usedBytes,
+      usedPct: round1(usedBytes / totalBytes * 100),
+      source: 'vm_stat',
+    }
+  }
+}
 
 /**
  * Parse /proc/meminfo into byte values.

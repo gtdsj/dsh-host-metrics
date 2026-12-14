@@ -3,8 +3,8 @@
  *
  * Samples the machine running DSH (never a sandbox or a separate process) and
  * exposes the sample on the owner-only exact route `/api/host-metrics`. The
- * client half polls that route. All sources are OS APIs and /proc/sysfs reads;
- * this plugin never shells out.
+ * client half polls that route. On macOS, GET requests share one local
+ * vm_stat process launched directly without a shell.
  */
 
 import { MetricsSampler } from './src/host/metrics.js'
@@ -35,7 +35,7 @@ export function apply(ctx, config = {}) {
     requestBody: 'buffered',
     fetch: async (request) => {
       const head = request.method === 'HEAD'
-      const payload = sampler.response()
+      const payload = head ? sampler.response() : await sampler.clientResponse()
       if (!payload) return jsonResponse({ v: 1, error: 'metrics are warming up' }, 503, head)
       return jsonResponse(payload, 200, head)
     },

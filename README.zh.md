@@ -49,7 +49,7 @@ dsh plugin --profile web remove dsh-host-metrics
 | 指标 | 默认药丸 | 悬停面板 | 来源与说明 |
 |---|---|---|---|
 | CPU | `CPU 12%` | 总使用率、核数、0–100 迷你曲线 | `os.cpus()` 差值；第一次采样只建立基线 |
-| 内存 | `内存 43%` | 已用 / 总量、进度条、曲线 | Linux 用 `/proc/meminfo`，macOS 用 `process.availableMemory()`，Windows 用 `os.freemem()` |
+| 内存 | `内存 43%` | 已用 / 总量、进度条、曲线 | Linux 用 `/proc/meminfo`，macOS 用 `vm_stat`，Windows 用 `os.freemem()` |
 | 交换分区 | — | 存在 swap 时显示已用 / 总量 | `/proc/meminfo` |
 | 磁盘 | 偏高时 `磁盘 95%` | 指定文件系统的已用比例 | `statfs(diskPath)`，默认 DSH 的当前目录 |
 | 网络 | — | 非回环网卡的上下行速率 | `/proc/net/dev` 差值（Linux） |
@@ -79,7 +79,7 @@ Host 侧独立采样；`GET /api/host-metrics` 是仅限本机所有者（owner-
 
 这个组件是为小机器设计的（2 vCPU / 2 GB 跑 DSH 本身已经够紧张，不应该因为监控组件再加配置）。
 
-- **没有额外进程、没有守护进程。** 采样器运行在现有 DSH Host 进程里，直接读 `os`、`/proc`、`/sys`。
+- **本地采样**。macOS 上所有客户端共享一个 `/usr/bin/vm_stat 5` 进程。首个读取已就绪样本的 GET 请求会启动它，连续 30 秒没有 GET 请求或插件停用时会结束它。Linux 和 Windows 不启动额外进程。
 - **CPU**：在 2 vCPU Linux 上实测**每次采样约 1.5 ms CPU**。默认 2 s 一次，约等于**双核的 0.04%**（每秒 0.5 次 × 1.5 ms）。把 `intervalMs` 改成 5000 可再减半。
 - **网络**：一次负载约 **1 KB**。一个可见标签页按默认间隔约 **1.8 MB/小时**；页面隐藏时停止轮询。
 - **内存**：不保留历史、不写磁盘。快照就是一个约 1 KB 的 JSON 对象；客户端模块约 57 KB，从 DSH 同源加载一次。
@@ -104,7 +104,7 @@ Host 侧独立采样；`GET /api/host-metrics` 是仅限本机所有者（owner-
 
 ## 隐私
 
-- 全部数据在 Host 机器上通过 Node `os`、`/proc`、`/sys` 读取，不访问外部服务，不上报遥测。
+- 全部数据在 Host 机器上通过 Node API、`/proc`、`/sys` 读取。macOS 还会直接运行 `vm_stat`，无需 shell。插件不访问外部服务，不上报遥测。
 - 路由通过 Host Connection 注册为精确的、仅限所有者的 `/api/host-metrics`，不是公开 API。
 - 默认不暴露 hostname；内存、磁盘、进程信息只留在本页面。
 - 网络与温度仅 Linux 可用；容器限制仅在 cgroup 暴露时出现。
@@ -117,7 +117,9 @@ Host 侧独立采样；`GET /api/host-metrics` 是仅限本机所有者（owner-
 | macOS | 是 | 是 | — | — | — |
 | Windows | 是 | — | — | — | — |
 
-macOS 用物理内存减去 `process.availableMemory()` 返回的可用内存来估算已用量，计算时会考虑可回收的内存页。读取失败时回退到 `os.freemem()`。估算结果可能与活动监视器的“已使用内存”有差异。插件按使用率阈值着色，颜色与 macOS 的内存压力指标相互独立。
+macOS 按 `物理内存字节数 − (free + file-backed) × 每页字节数` 估算已用内存。插件从 `vm_stat` 读取页大小和列名，所有请求共享最新一行数据。内存流每 5 秒更新一次，独立于 `intervalMs`。估算结果可能与活动监视器的“已使用内存”有差异。插件按使用率阈值着色，颜色与 macOS 的内存压力指标相互独立。
+
+首行等待超过 1 秒、输出异常、进程退出或连续 12 秒没有新数据时，插件回退到 `process.availableMemory()`，必要时再使用 `os.freemem()`。30 秒后收到 GET 请求时可重试。macOS 上接口的 `memory.source` 会标明当前来源为 `vm_stat` 或 `os`。
 
 Windows 磁盘使用 `fs.statfs`，运行时或文件系统不支持时该行隐藏，不影响整次采样。
 

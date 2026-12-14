@@ -49,7 +49,7 @@ The pill stays deliberately small: a severity dot, CPU and memory, plus the disk
 | Area | Default pill | Hover panel | Source and notes |
 |---|---|---|---|
 | CPU | `CPU 12%` | total, core count, 0–100 sparkline | `os.cpus()` deltas; first sample is a baseline |
-| Memory | `MEM 43%` | used / total, meter, sparkline | Linux `/proc/meminfo`, macOS `process.availableMemory()`, Windows `os.freemem()` |
+| Memory | `MEM 43%` | used / total, meter, sparkline | Linux `/proc/meminfo`, macOS `vm_stat`, Windows `os.freemem()` |
 | Swap | — | used / total when swap exists | `/proc/meminfo` |
 | Disk | `Disk 95%` when hot | used % of the configured filesystem | `statfs(diskPath)` (default: DSH's cwd) |
 | Network | — | down / up rates for non-loopback interfaces | `/proc/net/dev` deltas (Linux) |
@@ -78,7 +78,7 @@ Polling is demand-driven: one shared 2 s loop for all widgets, with no requests 
 
 The widget is designed for small hosts (2 vCPU / 2 GB is enough for DSH itself; the widget should not be the reason to resize).
 
-- **No extra process, no daemon.** The sampler runs inside the existing DSH Host process and reads `os`, `/proc`, and `/sys` directly.
+- **Local sampling.** On macOS all clients share one `/usr/bin/vm_stat 5` process. It starts on demand when a GET requests a ready sample and stops after 30 seconds without a GET or when the plugin stops. Linux and Windows use no extra process.
 - **CPU:** measured at **~1.5 ms of CPU per sample** on a 2-vCPU Linux host. At the default 2 s interval that is **~0.04% of both cores** (`0.5 samples/s × 1.5 ms`). Raising `intervalMs` to 5000 halves it.
 - **Network:** one payload of **~1 KB** per request. One visible tab at the default interval is about **1.8 MB per hour**; polling stops while the page is hidden.
 - **Memory:** no history buffer and no disk writes. The snapshot is one small JSON object (~1 KB); the client module is ~57 KB, loaded once from the DSH origin.
@@ -103,7 +103,7 @@ The display switch is a browser preference, not part of this row config: it is s
 
 ## Privacy
 
-- Everything is read on the Host machine via Node `os`, `/proc`, and `/sys`. No external requests, no telemetry.
+- Everything is read on the Host via Node APIs, `/proc`, `/sys` and, on macOS, `vm_stat` launched directly without a shell. No external requests or telemetry.
 - The route is registered through the Host Connection service as an exact, owner-only route (`/api/host-metrics`); it is not a public API.
 - The hostname is omitted by default. Memory, disk, and process details stay local to the page.
 - Network and thermal readings are Linux-only; container limits appear only when cgroups expose them.
@@ -116,7 +116,9 @@ The display switch is a browser preference, not part of this row config: it is s
 | macOS | yes | yes | — | — | — |
 | Windows | yes | — | — | — | — |
 
-On macOS the sampler subtracts `process.availableMemory()` from physical memory to account for reclaimable pages. It falls back to `os.freemem()` if the estimate is unavailable. The percentage may differ from Activity Monitor’s Memory Used figure. Colors follow the widget’s usage thresholds independently of macOS memory pressure.
+On macOS the sampler estimates used memory as `physical bytes − (free + file-backed) × page size`. It reads the page size and column names from `vm_stat` and shares the latest row across requests. The stream updates every 5 seconds independently of `intervalMs`. The estimate can differ from Activity Monitor’s Memory Used. Widget colors reflect usage thresholds independently of macOS memory pressure.
+
+If the first row takes over 1 second, output is malformed, the process exits or no fresh row arrives for 12 seconds, requests fall back to `process.availableMemory()` and then `os.freemem()`. A new GET can retry after 30 seconds. The API reports `memory.source` as `vm_stat` or `os` on macOS.
 
 Windows disk stats use `fs.statfs`. If the runtime or filesystem cannot provide them, the disk row is hidden without failing the sample.
 
