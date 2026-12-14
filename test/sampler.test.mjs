@@ -1,13 +1,58 @@
 /**
- * Integration tests for the host sampler. They read the real machine, so they
- * assert shape and ranges rather than specific values.
+ * Platform fixtures for OS memory and integration tests for the host sampler.
  */
 
 import assert from 'node:assert/strict'
 import os from 'node:os'
 import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
-import { MetricsSampler } from '../src/host/metrics.js'
+import { MetricsSampler, readOsMemory } from '../src/host/metrics.js'
+
+const GiB = 1024 ** 3
+const macMemory = {
+  totalmem: () => 24 * GiB,
+  freemem: () => Math.round(0.64 * GiB),
+}
+
+test('macOS uses available memory while preserving the free page count', () => {
+  const available = Math.round(8.03 * GiB)
+  const memory = readOsMemory(macMemory, { platform: 'darwin', availableMemory: () => available })
+  assert.equal(memory.freeBytes, macMemory.freemem())
+  assert.equal(memory.availableBytes, available)
+  assert.equal(memory.usedBytes, 24 * GiB - available)
+  assert.equal(memory.usedPct, 66.5)
+})
+
+test('macOS falls back to free memory when availability is unusable', () => {
+  for (const availableMemory of [
+    undefined,
+    () => { throw new Error('unavailable') },
+    () => NaN,
+    () => Infinity,
+    () => 0,
+    () => -1,
+    () => macMemory.freemem() - 1,
+  ]) {
+    const memory = readOsMemory(macMemory, { platform: 'darwin', availableMemory })
+    assert.equal(memory.availableBytes, macMemory.freemem())
+    assert.equal(memory.usedBytes, macMemory.totalmem() - macMemory.freemem())
+  }
+})
+
+test('macOS caps available memory at physical memory', () => {
+  const memory = readOsMemory(macMemory, { platform: 'darwin', availableMemory: () => 25 * GiB })
+  assert.equal(memory.availableBytes, memory.totalBytes)
+  assert.equal(memory.usedBytes, 0)
+  assert.equal(memory.usedPct, 0)
+})
+
+test('Windows and Linux fallback ignore process-specific availability', () => {
+  for (const platform of ['win32', 'linux']) {
+    const memory = readOsMemory(macMemory, { platform, availableMemory: () => 8 * GiB })
+    assert.equal(memory.availableBytes, macMemory.freemem())
+    assert.equal(memory.usedPct, 97.3)
+  }
+})
 
 function sampler(overrides = {}) {
   return new MetricsSampler({

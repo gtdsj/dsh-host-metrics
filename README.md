@@ -49,7 +49,7 @@ The pill stays deliberately small: a severity dot, CPU and memory, plus the disk
 | Area | Default pill | Hover panel | Source and notes |
 |---|---|---|---|
 | CPU | `CPU 12%` | total, core count, 0–100 sparkline | `os.cpus()` deltas; first sample is a baseline |
-| Memory | `MEM 43%` | used / total, available, meter, sparkline | `/proc/meminfo`; falls back to `os.totalmem()` on macOS/Windows |
+| Memory | `MEM 43%` | used / total, meter, sparkline | Linux `/proc/meminfo`, macOS `process.availableMemory()`, Windows `os.freemem()` |
 | Swap | — | used / total when swap exists | `/proc/meminfo` |
 | Disk | `Disk 95%` when hot | used % of the configured filesystem | `statfs(diskPath)` (default: DSH's cwd) |
 | Network | — | down / up rates for non-loopback interfaces | `/proc/net/dev` deltas (Linux) |
@@ -116,7 +116,9 @@ The display switch is a browser preference, not part of this row config: it is s
 | macOS | yes | yes | — | — | — |
 | Windows | yes | — | — | — | — |
 
-macOS memory is estimated from `os.freemem()`; file cache counts as used, so the percentage is usually higher than Activity Monitor's memory-used figure. Windows disk stats use `fs.statfs`; if the runtime or filesystem cannot provide them, the disk row is hidden instead of failing the sample.
+On macOS the sampler subtracts `process.availableMemory()` from physical memory to account for reclaimable pages. It falls back to `os.freemem()` if the estimate is unavailable. The percentage may differ from Activity Monitor’s Memory Used figure. Colors follow the widget’s usage thresholds independently of macOS memory pressure.
+
+Windows disk stats use `fs.statfs`. If the runtime or filesystem cannot provide them, the disk row is hidden without failing the sample.
 
 CPU percentages need two samples ~500 ms apart, so the first payload after boot has `usagePct: null`. That is expected and resolves on the next tick.
 
@@ -128,13 +130,13 @@ npm test        # node --test: parsers, sampler, host route, client contract
 
 No build step and no runtime dependencies. `index.js` is the Host half, `src/host/` the sampler and pure parsers, `client.js` the classic-script client module registered through `window.__ModuleLoader__`, and `cordis.patch.yml` the bundle layer.
 
-The client contract test evaluates `client.js` in a VM with a stubbed module loader, asserting the slot id, registration metadata, locale dictionaries, and scoped CSS. The sampler tests read the real machine and assert ranges and graceful degradation instead of exact values.
+The client contract test evaluates `client.js` in a VM with a stubbed module loader, asserting the slot id, registration metadata, locale dictionaries, and scoped CSS. The sampler tests check ranges on the real host and use fixed inputs to verify macOS memory estimates and fallback behavior.
 
 ## Limitations
 
 - History is kept only in the page (30 samples); nothing is stored, exported, or alerted on.
 - Linux readings are the most complete; other platforms degrade to the fields in the table above.
-- On macOS the memory fallback counts cache as used, so expect a higher percentage than Activity Monitor.
+- If macOS cannot report available memory, the fallback counts cached pages as used and can overstate usage.
 - Load averages are not normalized by design; the panel shows both raw values and the per-core hint.
 - This is a monitor, not a profiler: per-process breakdowns and historical charts are out of scope.
 

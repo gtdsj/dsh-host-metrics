@@ -2,7 +2,7 @@
  * Host resource sampler.
  *
  * Everything here reads the machine that runs the Host process through Node's
- * `os` module, `/proc`, and `/sys`. Sources degrade to null per metric instead
+ * `os` and `process` APIs, `/proc`, and `/sys`. Sources degrade to null per metric instead
  * of failing the whole sample, so darwin/windows still get CPU, memory, load
  * availability rules, and disk data.
  */
@@ -210,16 +210,29 @@ async function readMemory() {
   const text = await readText(MEMINFO)
   const parsed = text === null ? null : parseMeminfo(text)
   if (parsed) return { ...parsed, source: 'proc' }
+  return readOsMemory()
+}
 
-  // Fallback for non-Linux hosts: free memory is the only available estimate.
-  const totalBytes = os.totalmem()
-  const freeBytes = os.freemem()
+/** Estimate host memory when /proc/meminfo is unavailable. */
+export function readOsMemory(system = os, runtime = process) {
+  const totalBytes = system.totalmem()
   if (!Number.isFinite(totalBytes) || totalBytes <= 0) return null
-  const usedBytes = Math.max(0, totalBytes - freeBytes)
+  const freeBytes = clamp(system.freemem(), 0, totalBytes)
+  let availableBytes = freeBytes
+  if (runtime.platform === 'darwin') {
+    // libuv also counts inactive and purgeable pages on macOS. On other
+    // platforms this API can reflect process limits instead of host memory.
+    try {
+      availableBytes = clamp(runtime.availableMemory(), freeBytes, totalBytes)
+    } catch {
+      // Keep the free-memory estimate if the runtime cannot query availability.
+    }
+  }
+  const usedBytes = totalBytes - availableBytes
   return {
     totalBytes,
     freeBytes,
-    availableBytes: freeBytes,
+    availableBytes,
     usedBytes,
     usedPct: round1((usedBytes / totalBytes) * 100),
     buffersBytes: 0,

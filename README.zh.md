@@ -49,7 +49,7 @@ dsh plugin --profile web remove dsh-host-metrics
 | 指标 | 默认药丸 | 悬停面板 | 来源与说明 |
 |---|---|---|---|
 | CPU | `CPU 12%` | 总使用率、核数、0–100 迷你曲线 | `os.cpus()` 差值；第一次采样只建立基线 |
-| 内存 | `内存 43%` | 已用 / 总量、可用量、进度条、曲线 | `/proc/meminfo`；macOS/Windows 回退到 `os.totalmem()` |
+| 内存 | `内存 43%` | 已用 / 总量、进度条、曲线 | Linux 用 `/proc/meminfo`，macOS 用 `process.availableMemory()`，Windows 用 `os.freemem()` |
 | 交换分区 | — | 存在 swap 时显示已用 / 总量 | `/proc/meminfo` |
 | 磁盘 | 偏高时 `磁盘 95%` | 指定文件系统的已用比例 | `statfs(diskPath)`，默认 DSH 的当前目录 |
 | 网络 | — | 非回环网卡的上下行速率 | `/proc/net/dev` 差值（Linux） |
@@ -117,7 +117,9 @@ Host 侧独立采样；`GET /api/host-metrics` 是仅限本机所有者（owner-
 | macOS | 是 | 是 | — | — | — |
 | Windows | 是 | — | — | — | — |
 
-macOS 的内存来自 `os.freemem()` 估算，文件缓存会算作已用，百分比通常高于“活动监视器”的已用内存；Windows 磁盘使用 `fs.statfs`，运行时或文件系统不支持时该行隐藏，不影响整次采样。
+macOS 用物理内存减去 `process.availableMemory()` 返回的可用内存来估算已用量，计算时会考虑可回收的内存页。读取失败时回退到 `os.freemem()`。估算结果可能与活动监视器的“已使用内存”有差异。插件按使用率阈值着色，颜色与 macOS 的内存压力指标相互独立。
+
+Windows 磁盘使用 `fs.statfs`，运行时或文件系统不支持时该行隐藏，不影响整次采样。
 
 CPU 百分比需要相隔约 500 ms 的两次采样，所以启动后的第一份负载里 `usagePct` 为 `null`；这是预期行为，下一次 tick 就会恢复。
 
@@ -129,13 +131,13 @@ npm test        # node --test：解析器、采样器、Host 路由、客户端�
 
 无构建步骤，无运行时依赖。`index.js` 是 Host 半边，`src/host/` 是采样器与纯解析函数，`client.js` 是通过 `window.__ModuleLoader__` 注册的 classic-script 客户端模块，`cordis.patch.yml` 是 bundle 层。
 
-客户端契约测试会在 VM 里用 stub 模块加载器执行 `client.js`，断言 slot id、注册元数据、语言词典与 scoped CSS。采样器测试读取真实机器，只断言形状和范围，并验证单个数据源失败时能优雅降级。
+客户端契约测试会在 VM 里用 stub 模块加载器执行 `client.js`，断言 slot id、注册元数据、语言词典与 scoped CSS。采样器测试会检查真实主机的数据范围，并用固定输入验证 macOS 内存估算和读取失败时的回退逻辑。
 
 ## 局限
 
 - 历史只存在页面内（30 个样本），不落盘、不导出、不告警。
 - Linux 数据最完整；其他平台按上表降级。
-- macOS 的内存回退把 cache 算作已用，百分比可能高于“活动监视器”。
+- 如果 macOS 无法提供可用内存估算值，回退算法会将缓存计入已用内存，可能高估使用率。
 - 负载不做归一化；面板同时展示原始值和每核提示。
 - 它是监视器，不是 profiler：单进程明细和历史图表不在范围内。
 
