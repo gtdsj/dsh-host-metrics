@@ -76,7 +76,6 @@ window.__ModuleLoader__.load({
       settingRefreshDescription: '所有指标共用；不会快于 Host 的 intervalMs。',
       settingFollowHostSeconds: '跟随 Host（{n} 秒）',
       settingProcessTitle: '进程榜',
-      settingProcessDescription: '面板展开时始终展示；条数只影响当前浏览器。',
       settingRowsLabel: '显示条数',
       rowsOption: '{n} 条',
       secondsOption: '{n} 秒',
@@ -143,7 +142,6 @@ window.__ModuleLoader__.load({
       settingRefreshDescription: 'Shared by every reading; never faster than the Host intervalMs.',
       settingFollowHostSeconds: 'Follow Host ({n}s)',
       settingProcessTitle: 'Process ranking',
-      settingProcessDescription: 'Shown whenever the panel is open; the row count applies to this browser.',
       settingRowsLabel: 'Rows',
       rowsOption: '{n} rows',
       secondsOption: '{n}s',
@@ -1573,36 +1571,22 @@ window.__ModuleLoader__.load({
 
       return h(
         'div',
-        { className: 'dsh-hm-setting dsh-hm-setting-stacked' },
+        { className: 'dsh-hm-setting' },
+        h('div', { className: 'dsh-hm-setting-text' }, h('div', { className: 'dsh-hm-setting-title' }, label)),
         h(
-          'div',
-          { className: 'dsh-hm-setting-text' },
-          h('div', { className: 'dsh-hm-setting-title' }, label),
-          h('div', { className: 'dsh-hm-setting-desc' }, t('settingProcessDescription')),
-        ),
-        h(
-          'div',
-          { className: 'dsh-hm-top-controls', role: 'group', 'aria-label': label },
-          h(
-            'label',
-            { className: 'dsh-hm-top-control' },
-            h('span', { className: 'dsh-hm-top-label' }, t('settingRowsLabel')),
-            h(
-              'select',
-              {
-                className: 'dsh-hm-select',
-                value: rows,
-                'aria-label': t('settingRowsLabel'),
-                onChange: event => {
-                  const value = event?.target?.value ?? ''
-                  setRows(value)
-                  writeStoredNumber(TOP_ROWS_KEY, value)
-                },
-              },
-              h('option', { value: '5' }, t('rowsOption', { n: 5 })),
-              h('option', { value: '10' }, t('rowsOption', { n: 10 })),
-            ),
-          ),
+          'select',
+          {
+            className: 'dsh-hm-select',
+            value: rows,
+            'aria-label': t('settingRowsLabel'),
+            onChange: event => {
+              const value = event?.target?.value ?? ''
+              setRows(value)
+              writeStoredNumber(TOP_ROWS_KEY, value)
+            },
+          },
+          h('option', { value: '5' }, t('rowsOption', { n: 5 })),
+          h('option', { value: '10' }, t('rowsOption', { n: 10 })),
         ),
       )
     }
@@ -1702,10 +1686,6 @@ window.__ModuleLoader__.load({
 .dsh-hm-setting-text{min-width:0}
 .dsh-hm-setting-title{font-size:14px;line-height:20px;color:var(--dsw-alias-label-primary,inherit)}
 .dsh-hm-setting-desc{margin-top:4px;color:var(--dsw-alias-label-secondary,inherit);font-size:12px;line-height:18px}
-.dsh-hm-setting-stacked{flex-direction:column;align-items:stretch;gap:10px}
-.dsh-hm-top-controls{display:flex;align-items:flex-end;justify-content:flex-start;flex-wrap:wrap;gap:12px}
-.dsh-hm-top-control{display:flex;flex-direction:column;gap:4px}
-.dsh-hm-top-label{font-size:10px;line-height:1;letter-spacing:.02em;opacity:.55}
 .dsh-hm-select{box-sizing:border-box;height:28px;min-width:104px;max-width:100%;padding:0 6px;border:.5px solid var(--dsw-alias-border-l1,currentColor);border-radius:var(--dsw-radius-sm,6px);background:transparent;color:inherit;font:inherit;font-size:12px;line-height:1;cursor:pointer}
 .dsh-hm-switch{box-sizing:border-box;flex:none;display:inline-flex;align-items:center;width:36px;height:20px;margin:0;padding:2px;border:0;border-radius:999px;background:var(--dsw-alias-interactive-bg-active,color-mix(in srgb,currentColor 16%,transparent));cursor:pointer;appearance:none;-webkit-appearance:none;transition:background-color .12s ease}
 .dsh-hm-switch[aria-checked="true"]{background:var(--dsw-alias-state-business-primary,var(--dsw-alias-brand-primary,currentColor))}

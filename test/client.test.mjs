@@ -461,10 +461,10 @@ test('the ranking row edits the row count', () => {
   const seat = findSeatById(plugin, 'settings.general.item', 'host-metrics-process')
 
   const row = react.render(seat.component, { snapshot: { data: { top: { scanMs: 5000 } } } })
-  expectClass(row, 'dsh-hm-setting dsh-hm-setting-stacked')
-  const controls = row.children[1]
-  expectClass(controls, 'dsh-hm-top-controls')
-  const select = controls.children[0].children[1]
+  expectClass(row, 'dsh-hm-setting')
+  assert.equal(row.children.length, 2, 'title and select only')
+  const select = row.children[1]
+  expectClass(select, 'dsh-hm-select')
   assert.equal(select.props.value, '10', 'stored row count wins over the default')
   assert.equal(select.children.length, 2)
 
@@ -498,7 +498,7 @@ test('the ranking row defaults to following the Host', () => {
   const seat = findSeatById(plugin, 'settings.general.item', 'host-metrics-process')
 
   const row = react.render(seat.component, { snapshot: { data: { top: { scanMs: 2000 } } } })
-  const select = row.children[1].children[0].children[1]
+  const select = row.children[1]
   assert.equal(select.props.value, '5')
 })
 
@@ -517,5 +517,5 @@ test('a hot reload refreshes the existing style tag instead of adding another', 
   entry.factory(id => (id === 'react' ? fakeReact() : { createPortal: node => node }))
   assert.equal(head.children.length, 0, 'no duplicate tag is appended')
   assert.match(style.textContent, /\.dsh-hm-pill/)
-  assert.match(style.textContent, /\.dsh-hm-setting-stacked/)
+  assert.match(style.textContent, /\.dsh-hm-setting\{/)
 })
