@@ -95,3 +95,83 @@ test('starts the sampler through a disposable effect', () => {
   assert.equal(effects[0].label, 'host-metrics: sampler')
   assert.equal(typeof effects[0].fn, 'function')
 })
+test('ordinary polls carry the ranking policy without scanning', async () => {
+  const { ctx, routes } = fakeContext()
+  apply(ctx)
+  await delay(800)
+
+  const payload = await (await routes[0].fetch({ method: 'GET' })).json()
+  if (process.platform === 'linux') {
+    assert.equal(payload.top.scanMs, 2000)
+    assert.equal(payload.top.cpu, null, 'the fixed tick never ranks processes')
+    assert.equal(payload.top.memory, null)
+  } else {
+    assert.equal(payload.top, null, 'other platforms expose no ranking policy')
+  }
+})
+
+test('the top parameter returns a ranking on Linux only', async () => {
+  const { ctx, routes } = fakeContext()
+  apply(ctx, { processScanMs: 60_000 })
+  await delay(800)
+
+  const response = await routes[0].fetch({
+    method: 'GET',
+    url: '/api/host-metrics?top=1',
+  })
+  assert.equal(response.status, 200)
+  const payload = await response.json()
+  if (process.platform !== 'linux') {
+    assert.equal(payload.top, null)
+    return
+  }
+
+  assert.ok(payload.top.sampledAt > 0)
+  assert.ok(Array.isArray(payload.top.cpu))
+  assert.ok(Array.isArray(payload.top.memory))
+  assert.ok(payload.top.memory.length > 0, 'the test process has resident memory')
+  for (const item of payload.top.memory) {
+    assert.ok(Number.isSafeInteger(item.pid) && item.pid > 0)
+    assert.equal(typeof item.name, 'string')
+    assert.ok(item.rssBytes > 0)
+    assert.equal('cmdline' in item, false, 'command lines are never read')
+  }
+})
+
+test('the ranking cadence is clamped', async () => {
+  const { ctx, routes } = fakeContext()
+  apply(ctx, { processScanMs: 1 })
+  await delay(800)
+
+  const payload = await (await routes[0].fetch({ method: 'GET' })).json()
+  if (process.platform === 'linux') {
+    assert.equal(payload.top.scanMs, 500)
+  } else {
+    assert.equal(payload.top, null)
+  }
+})
+
+test('the ranking honours the requested row count', async () => {
+  const { ctx, routes } = fakeContext()
+  apply(ctx, { processScanMs: 60_000 })
+  await delay(800)
+
+  const get = async query =>
+    (await routes[0].fetch({
+      method: 'GET',
+      url: `/api/host-metrics?top=1${query}`,
+    })).json()
+
+  const fallback = await get('')
+  if (process.platform !== 'linux' || fallback.top === null) {
+    assert.equal(fallback.top, null)
+    return
+  }
+  assert.ok(fallback.top.memory.length <= 5, 'the default stays at five rows')
+
+  const one = await get('&n=1')
+  assert.equal(one.top.memory.length, 1, 'the cached ranking is sliced without a rescans')
+
+  const capped = await get('&n=100')
+  assert.ok(capped.top.memory.length <= 10, 'the Host caps rows at ten')
+})

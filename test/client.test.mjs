@@ -31,7 +31,7 @@ function fakeStorage(initial = {}) {
   }
 }
 
-function loadClient({ stored } = {}) {
+function loadClient({ stored, prefs, existingStyle } = {}) {
   let entry = null
   const style = {
     dataset: {},
@@ -42,7 +42,7 @@ function loadClient({ stored } = {}) {
     head,
     hidden: false,
     baseURI: 'http://127.0.0.1:3080/',
-    querySelector() { return null },
+    querySelector() { return existingStyle ? style : null },
     createElement(tag) {
       assert.equal(tag, 'style')
       return style
@@ -50,7 +50,10 @@ function loadClient({ stored } = {}) {
     addEventListener() {},
     removeEventListener() {},
   }
-  const localStorage = fakeStorage(stored === undefined ? {} : { [VISIBILITY_KEY]: stored })
+  const localStorage = fakeStorage({
+    ...(stored === undefined ? {} : { [VISIBILITY_KEY]: stored }),
+    ...(prefs ?? {}),
+  })
   const sandbox = {
     window: {
       __ModuleLoader__: {
@@ -188,9 +191,20 @@ test('registers the session pill, the blank-home seat and the settings switch', 
     assert.match(dictionary.pillLabelWorst, /\{rest\}/, `${locale} keeps the remaining metrics`)
     assert.ok(dictionary.pressureLead, `${locale} labels the pressure strip`)
     assert.ok(dictionary.freeLeft.includes('{free}'), `${locale} formats free disk space`)
+    assert.match(dictionary.topProcesses, /\{n\}/, `${locale} labels the ranking with its row count`)
+    assert.match(dictionary.topCpu, /CPU/, `${locale} labels the CPU column`)
+    assert.ok(dictionary.topSampling, `${locale} narrates the first scan`)
+    assert.ok(dictionary.topEmpty, `${locale} covers an idle ranking`)
+    assert.ok(dictionary.settingProcessTitle, `${locale} labels the ranking settings row`)
+    assert.ok(dictionary.settingRowsLabel, `${locale} labels the row-count select`)
+    assert.ok(dictionary.settingRefreshTitle, `${locale} labels the shared refresh row`)
+    assert.ok(dictionary.settingRefreshDescription, `${locale} explains the shared refresh row`)
+    assert.match(dictionary.settingFollowHostSeconds, /\{n\}/, `${locale} shows the Host interval in seconds`)
+    assert.ok(dictionary.rowsOption.includes('{n}'), `${locale} formats a row count`)
+    assert.ok(dictionary.secondsOption.includes('{n}'), `${locale} formats a refresh interval`)
   }
 
-  assert.equal(slots.length, 3)
+  assert.equal(slots.length, 5)
   // Meta objects come from another VM realm, so compare their plain data.
   assert.deepEqual(
     JSON.parse(JSON.stringify(slots.map(slot => slot.meta))),
@@ -213,6 +227,18 @@ test('registers the session pill, the blank-home seat and the settings switch', 
         order: 30,
         locale: 'host-metrics',
       },
+      {
+        name: 'settings.general.item',
+        id: 'host-metrics-refresh',
+        order: 31,
+        locale: 'host-metrics',
+      },
+      {
+        name: 'settings.general.item',
+        id: 'host-metrics-process',
+        order: 32,
+        locale: 'host-metrics',
+      },
     ],
   )
   for (const slot of slots) assert.equal(typeof slot.component, 'function')
@@ -229,6 +255,27 @@ test('installs exactly one scoped style element covering every seat', () => {
   assert.match(style.textContent, /\.dsh-hm-switch\[aria-checked="true"\]/)
   assert.match(style.textContent, /\.dsh-hm-pressure/)
   assert.match(style.textContent, /\.dsh-hm-pressure\.dsh-hm-tone-danger/)
+  assert.match(style.textContent, /\.dsh-hm-proc-name/)
+  assert.match(style.textContent, /\.dsh-hm-dial-arc/)
+  assert.match(style.textContent, /width:380px/)
+})
+
+test('dial footers share one unit and the load status follows the tone bands', () => {
+  const start = source.indexOf('function fmtBytes')
+  const end = source.indexOf('function ageSeconds')
+  const { fmtPair, loadStatus } = new Function(
+    `${source.slice(start, end)}\nreturn { fmtPair, loadStatus }`,
+  )()
+
+  assert.equal(fmtPair(1.5 * 1024 ** 3, 16 * 1024 ** 3), '1.5 / 16 GB')
+  assert.equal(fmtPair(512 * 1024 ** 2, 1 * 1024 ** 3), '512 MB / 1 GB')
+  assert.equal(fmtPair(NaN, 1), '—')
+
+  const t = key => key
+  assert.equal(loadStatus(t, 24), 'loadCalm')
+  assert.equal(loadStatus(t, 80), 'loadBusy')
+  assert.equal(loadStatus(t, 95), 'loadHeavy')
+  assert.equal(loadStatus(t, null), 'missing')
 })
 
 test('the pill tone and worst-first helpers include disk', () => {
@@ -343,3 +390,132 @@ function findSeat(plugin, slotName) {
   assert.ok(seat, `registered on ${slotName}`)
   return seat
 }
+
+/** Read the component registered on one slot name under one entry id. */
+function findSeatById(plugin, slotName, id) {
+  const slots = []
+  plugin.apply({
+    effect(fn) { return fn() },
+    locale: { register() {} },
+    slots: {
+      inject(_name, callback) { callback() },
+      register(meta, component) {
+        slots.push({ meta, component })
+        return () => {}
+      },
+    },
+  })
+  const seat = slots.find(slot => slot.meta.name === slotName && slot.meta.id === id)
+  assert.ok(seat, `registered on ${slotName} as ${id}`)
+  return seat
+}
+
+test('the ranking is drawn whenever the Host can rank, sliced to the chosen rows', () => {
+  const start = source.indexOf('function topRows')
+  const end = source.indexOf('function errorText')
+  assert.ok(start > 0 && end > start, 'topRows is where the test expects it')
+  const { topRows } = new Function(
+    'readStoredRows',
+    `${source.slice(start, end)}\nreturn { topRows }`,
+  )(() => '5')
+
+  const cpu = [{ pid: 1, name: 'node', cpuPct: 12 }]
+  const memory = [{ pid: 2, name: 'chrome', rssBytes: 2048 }]
+  const rows = topRows({ top: { scanMs: 2000, cpu, memory }, cpu: { usagePct: 3 }, memory: { usedPct: 4 } }, 5)
+  assert.deepEqual(rows.cpu, cpu, 'a cool machine still shows the ranking')
+  assert.deepEqual(rows.memory, memory)
+  assert.equal(rows.rows, 5)
+
+  assert.equal(topRows({ top: null }, 5), null, 'non-Linux hosts have no policy')
+  assert.equal(
+    topRows({ top: { scanMs: 2000, cpu: null, memory: null } }, 5).cpu,
+    null,
+    'the policy alone marks the first scan as pending',
+  )
+
+  const many = Array.from({ length: 10 }, (_, index) => ({ pid: index + 1, name: `p${index}` }))
+  const wide = { top: { scanMs: 2000, cpu: many, memory: many } }
+  assert.equal(topRows(wide).cpu.length, 5, 'five rows by default')
+  assert.equal(topRows(wide, 10).cpu.length, 10, 'ten rows when chosen')
+})
+
+test('the ranking is requested only from an expanded panel', () => {
+  assert.match(source, /store\.topOpen > 0 && topRows\(store\.snapshot\.data\)/)
+  assert.match(source, /searchParams\.set\('top', '1'\)/)
+  assert.match(source, /searchParams\.set\('n', readStoredRows\(\)\)/)
+  assert.match(source, /const procList = procs/)
+})
+
+test('the shared poll loop never runs faster than the Host', () => {
+  assert.match(source, /function pollDelay\(\)/)
+  assert.match(source, /Math\.max\(store\.interval, readPollPref\(\)\)/)
+  assert.match(source, /Math\.max\(host, readPollPref\(\)\) \* 3/)
+})
+
+test('the ranking row edits the row count', () => {
+  const { entry, localStorage } = loadClient({
+    prefs: { 'dsh.host-metrics.top-rows': '10' },
+  })
+  const react = fakeReact()
+  const plugin = entry.factory(id => (id === 'react' ? react : { createPortal: node => node }))
+  const seat = findSeatById(plugin, 'settings.general.item', 'host-metrics-process')
+
+  const row = react.render(seat.component, { snapshot: { data: { top: { scanMs: 5000 } } } })
+  expectClass(row, 'dsh-hm-setting dsh-hm-setting-stacked')
+  const controls = row.children[1]
+  expectClass(controls, 'dsh-hm-top-controls')
+  const select = controls.children[0].children[1]
+  assert.equal(select.props.value, '10', 'stored row count wins over the default')
+  assert.equal(select.children.length, 2)
+
+  select.props.onChange({ target: { value: '5' } })
+  assert.equal(localStorage.getItem('dsh.host-metrics.top-rows'), '5')
+})
+
+test('the refresh row caps the shared poll loop and names the Host value', () => {
+  const { entry, localStorage } = loadClient()
+  const react = fakeReact()
+  const plugin = entry.factory(id => (id === 'react' ? react : { createPortal: node => node }))
+  const seat = findSeatById(plugin, 'settings.general.item', 'host-metrics-refresh')
+
+  const row = react.render(seat.component, { snapshot: { data: { intervalMs: 5000 } } })
+  expectClass(row, 'dsh-hm-setting')
+  const select = row.children[1]
+  expectClass(select, 'dsh-hm-select')
+  assert.equal(select.props.value, '', 'the default follows the Host')
+  assert.match(String(select.children[0].children[0]), /5/, 'the Host interval is spelled out')
+
+  select.props.onChange({ target: { value: '30000' } })
+  assert.equal(localStorage.getItem('dsh.host-metrics.poll-ms'), '30000')
+  select.props.onChange({ target: { value: '' } })
+  assert.equal(localStorage.getItem('dsh.host-metrics.poll-ms'), null, 'follow Host clears the key')
+})
+
+test('the ranking row defaults to following the Host', () => {
+  const { entry } = loadClient()
+  const react = fakeReact()
+  const plugin = entry.factory(id => (id === 'react' ? react : { createPortal: node => node }))
+  const seat = findSeatById(plugin, 'settings.general.item', 'host-metrics-process')
+
+  const row = react.render(seat.component, { snapshot: { data: { top: { scanMs: 2000 } } } })
+  const select = row.children[1].children[0].children[1]
+  assert.equal(select.props.value, '5')
+})
+
+test('the ranking row stays hidden where the Host cannot rank', () => {
+  const { entry } = loadClient()
+  const react = fakeReact()
+  const plugin = entry.factory(id => (id === 'react' ? react : { createPortal: node => node }))
+  const seat = findSeatById(plugin, 'settings.general.item', 'host-metrics-process')
+
+  assert.equal(react.render(seat.component, { snapshot: { data: { top: null } } }), null)
+  assert.equal(react.render(seat.component, { snapshot: null }), null, 'nothing is shown before the first sample')
+})
+
+test('a hot reload refreshes the existing style tag instead of adding another', () => {
+  const { entry, style, head } = loadClient({ existingStyle: true })
+  entry.factory(id => (id === 'react' ? fakeReact() : { createPortal: node => node }))
+  assert.equal(head.children.length, 0, 'no duplicate tag is appended')
+  assert.match(style.textContent, /\.dsh-hm-pill/)
+  assert.match(style.textContent, /\.dsh-hm-setting-stacked/)
+})

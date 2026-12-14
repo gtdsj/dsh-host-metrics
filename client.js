@@ -12,12 +12,19 @@ window.__ModuleLoader__.load({
     const INTERVAL_MAX = 60000
     const FETCH_TIMEOUT_MS = 5000
     const BACKOFF_MAX_MS = 15000
-    const HISTORY_LIMIT = 30
     /**
      * localStorage key of the display switch. Absent means shown; only the
      * off state is stored so the default needs no first visit to settle.
      */
     const VISIBILITY_KEY = 'dsh.host-metrics.visible'
+    // Browser-owned display choices. `poll-ms` caps how often this tab asks
+    // for data; the Host's `intervalMs` stays the floor, so a slower choice
+    // only lowers request frequency and can never speed the sampler up.
+    const POLL_KEY = 'dsh.host-metrics.poll-ms'
+    const POLL_CHOICES = [5000, 10000, 30000]
+    const TOP_ROWS_KEY = 'dsh.host-metrics.top-rows'
+    const TOP_DEFAULT_ROWS = 5
+    const TOP_MAX_ROWS = 10
 
     const zh = {
       cpu: 'CPU',
@@ -36,7 +43,9 @@ window.__ModuleLoader__.load({
       temperature: '温度',
       cores: '{n} 核',
       detailLoad: '1 分 {one} · 5 分 {five} · 15 分 {fifteen}',
-      loadPerCore: '约为 {pct}（{n} 核平均）',
+      loadCalm: '运行流畅',
+      loadBusy: '偏忙',
+      loadHeavy: '过载',
       durationDays: '{days} 天 {hours} 小时',
       durationHours: '{hours} 小时 {minutes} 分',
       durationMinutes: '{minutes} 分',
@@ -58,11 +67,22 @@ window.__ModuleLoader__.load({
       joinList: '，',
       pressureLead: '最紧张：',
       freeLeft: '剩余 {free}',
+      topProcesses: '进程前 {n}',
+      topCpu: '按 CPU',
+      topMemory: '按内存',
+      topSampling: '采样中…',
+      topEmpty: '无显著占用',
+      settingRefreshTitle: '刷新间隔',
+      settingRefreshDescription: '所有指标共用；不会快于 Host 的 intervalMs。',
+      settingFollowHostSeconds: '跟随 Host（{n} 秒）',
+      settingProcessTitle: '进程榜',
+      settingProcessDescription: '面板展开时始终展示；条数只影响当前浏览器。',
+      settingRowsLabel: '显示条数',
+      rowsOption: '{n} 条',
+      secondsOption: '{n} 秒',
       pillLoading: '主机资源：正在读取。',
       pillError: '主机资源：连接中断。',
       panelLabel: '主机资源',
-      sparkCpu: 'CPU 使用率历史',
-      sparkMemory: '内存使用率历史',
       hintHover: '点击固定 · Esc 关闭',
       hintPinned: '已固定 · 再次点击关闭',
       notAvailable: '不可用',
@@ -90,7 +110,9 @@ window.__ModuleLoader__.load({
       temperature: 'Temp',
       cores: '{n} cores',
       detailLoad: '1m {one} · 5m {five} · 15m {fifteen}',
-      loadPerCore: 'about {pct} of {n} cores',
+      loadCalm: 'smooth',
+      loadBusy: 'busy',
+      loadHeavy: 'overloaded',
       durationDays: '{days}d {hours}h',
       durationHours: '{hours}h {minutes}m',
       durationMinutes: '{minutes}m',
@@ -112,11 +134,22 @@ window.__ModuleLoader__.load({
       joinList: ', ',
       pressureLead: 'Worst: ',
       freeLeft: '{free} free',
+      topProcesses: 'Top {n} processes',
+      topCpu: 'by CPU',
+      topMemory: 'by memory',
+      topSampling: 'Sampling…',
+      topEmpty: 'Nothing significant',
+      settingRefreshTitle: 'Refresh interval',
+      settingRefreshDescription: 'Shared by every reading; never faster than the Host intervalMs.',
+      settingFollowHostSeconds: 'Follow Host ({n}s)',
+      settingProcessTitle: 'Process ranking',
+      settingProcessDescription: 'Shown whenever the panel is open; the row count applies to this browser.',
+      settingRowsLabel: 'Rows',
+      rowsOption: '{n} rows',
+      secondsOption: '{n}s',
       pillLoading: 'Host metrics: loading.',
       pillError: 'Host metrics: connection lost.',
       panelLabel: 'Host metrics',
-      sparkCpu: 'CPU usage history',
-      sparkMemory: 'Memory usage history',
       hintHover: 'Click to pin · Esc to close',
       hintPinned: 'Pinned · click the pill again to close',
       notAvailable: 'n/a',
@@ -133,13 +166,16 @@ window.__ModuleLoader__.load({
 
     const store = {
       listeners: new Set(),
-      snapshot: { status: 'idle', data: null, error: null, series: [] },
+      snapshot: { status: 'idle', data: null, error: null },
       timer: null,
       controller: null,
       inFlight: false,
       failures: 0,
       interval: INTERVAL_FALLBACK,
       visibilityBound: false,
+      // Number of expanded panels; the only reason to ask for a process
+      // ranking. A counter keeps two mounted surfaces from cancelling out.
+      topOpen: 0,
     }
 
     class HttpError extends Error {
@@ -235,7 +271,7 @@ window.__ModuleLoader__.load({
       const controller = new AbortController()
       store.controller = controller
       const timeout = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS)
-      let delay = store.interval
+      let delay = pollDelay()
 
       try {
         const result = await fetchMetrics(controller.signal)
@@ -258,9 +294,8 @@ window.__ModuleLoader__.load({
             status: 'ok',
             data,
             error: null,
-            series: appendPoint(store.snapshot.series, data),
           })
-          delay = store.interval
+          delay = pollDelay()
         }
       } catch (error) {
         if (store.listeners.size === 0) return
@@ -269,7 +304,8 @@ window.__ModuleLoader__.load({
           status: store.snapshot.data ? 'ok' : 'error',
           error: classifyError(error),
         })
-        delay = Math.min(BACKOFF_MAX_MS, store.interval * 2 ** store.failures)
+        const base = pollDelay()
+        delay = Math.min(Math.max(BACKOFF_MAX_MS, base), base * 2 ** store.failures)
       } finally {
         clearTimeout(timeout)
         if (store.controller === controller) store.controller = null
@@ -280,6 +316,12 @@ window.__ModuleLoader__.load({
 
     async function fetchMetrics(signal) {
       const url = new URL('api/host-metrics', document.baseURI)
+      // A ranking is a separate, on-demand cost: ask for it only while the
+      // panel is expanded. The Host still throttles its own scans.
+      if (store.topOpen > 0 && topRows(store.snapshot.data)) {
+        url.searchParams.set('top', '1')
+        url.searchParams.set('n', readStoredRows())
+      }
       const response = await fetch(url, {
         cache: 'no-store',
         headers: { accept: 'application/json' },
@@ -302,16 +344,6 @@ window.__ModuleLoader__.load({
       if (error instanceof HttpError) return { code: 'http', status: error.status }
       if (error instanceof PayloadError) return { code: 'payload' }
       return { code: 'network' }
-    }
-
-    function appendPoint(series, data) {
-      const point = {
-        at: data.sampledAt,
-        cpu: finiteOrNull(data.cpu?.usagePct),
-        memory: finiteOrNull(data.memory?.usedPct),
-      }
-      if (series.length > 0 && series[series.length - 1].at === point.at) return series
-      return [...series, point].slice(-HISTORY_LIMIT)
     }
 
     function useSnapshot(enabled) {
@@ -404,6 +436,55 @@ window.__ModuleLoader__.load({
     }
 
     /* ------------------------------------------------------------------ *
+     * Process ranking preferences: two display choices owned by this browser.
+     * The Host keeps the scan floor (`processScanMs`), so a browser can slow
+     * scans but never speed them up.
+     * ------------------------------------------------------------------ */
+
+    function readStoredNumber(key) {
+      try {
+        if (typeof localStorage === 'undefined') return null
+        const raw = localStorage.getItem(key)
+        if (raw === null || raw === '') return null
+        const value = Number(raw)
+        return Number.isFinite(value) ? value : null
+      } catch {
+        return null
+      }
+    }
+
+    function writeStoredNumber(key, value) {
+      try {
+        if (typeof localStorage === 'undefined') return
+        if (value === null || value === '') localStorage.removeItem(key)
+        else localStorage.setItem(key, String(value))
+      } catch {
+        // A browser that refuses local storage keeps the choice for this tab.
+      }
+    }
+
+    function readStoredRows() {
+      const value = readStoredNumber(TOP_ROWS_KEY)
+      return value !== null && value >= TOP_MAX_ROWS ? String(TOP_MAX_ROWS) : String(TOP_DEFAULT_ROWS)
+    }
+
+    function readStoredPoll() {
+      const value = readStoredNumber(POLL_KEY)
+      return value !== null && POLL_CHOICES.includes(Number(value)) ? String(value) : ''
+    }
+
+    /** Browser poll cap in ms; 0 means follow the Host interval. */
+    function readPollPref() {
+      const value = readStoredPoll()
+      return value === '' ? 0 : Number(value)
+    }
+
+    /** Delay for the shared poll loop: the Host interval or slower. */
+    function pollDelay() {
+      return Math.max(store.interval, readPollPref())
+    }
+
+    /* ------------------------------------------------------------------ *
      * Formatting helpers
      * ------------------------------------------------------------------ */
 
@@ -443,8 +524,28 @@ window.__ModuleLoader__.load({
       return Number.isFinite(bytesPerSecond) ? `${fmtBytes(bytesPerSecond)}/s` : '—'
     }
 
+    /** "1.34 / 1.70 GB" when both values share a unit, else both units stay. */
+    function fmtPair(usedBytes, totalBytes) {
+      if (!Number.isFinite(usedBytes) || !Number.isFinite(totalBytes)) return '—'
+      const used = fmtBytes(usedBytes)
+      const total = fmtBytes(totalBytes)
+      const cut = used.lastIndexOf(' ')
+      const unit = total.slice(total.lastIndexOf(' ') + 1)
+      return cut > 0 && used.slice(cut + 1) === unit
+        ? `${used.slice(0, cut)} / ${total}`
+        : `${used} / ${total}`
+    }
+
     function fmtLoad(value) {
       return Number.isFinite(value) ? value.toFixed(2) : '—'
+    }
+
+    /** Status word for the load dial; the 1/5/15 values live in its tooltip. */
+    function loadStatus(t, pct) {
+      if (!Number.isFinite(pct)) return t('missing')
+      if (pct >= 90) return t('loadHeavy')
+      if (pct >= 75) return t('loadBusy')
+      return t('loadCalm')
     }
 
     function ageSeconds(data) {
@@ -452,10 +553,12 @@ window.__ModuleLoader__.load({
     }
 
     function isStale(data) {
-      const interval = Number.isFinite(data.intervalMs)
+      const host = Number.isFinite(data.intervalMs)
         ? data.intervalMs
         : INTERVAL_FALLBACK
-      return Date.now() - data.sampledAt > interval * 3
+      // A browser that polls slower than the Host must not look "stale"
+      // simply because it skipped a tick: judge age against its own cadence.
+      return Date.now() - data.sampledAt > Math.max(host, readPollPref()) * 3
     }
 
     function fmtDuration(seconds, t) {
@@ -551,6 +654,23 @@ window.__ModuleLoader__.load({
       return tones.includes('ok') ? 'ok' : 'idle'
     }
 
+    /**
+     * Ranking rows the panel should draw, or null when this Host cannot rank
+     * processes (`top` is null off Linux). The strip is drawn whenever the
+     * panel is open, so a short spike cannot make it flicker away; the Host
+     * still only scans while the panel asks.
+     */
+    function topRows(data, count = Number(readStoredRows())) {
+      const top = data?.top
+      if (!top) return null
+      const rows = Number.isFinite(count) ? count : TOP_DEFAULT_ROWS
+      return {
+        rows,
+        cpu: Array.isArray(top.cpu) ? top.cpu.slice(0, rows) : null,
+        memory: Array.isArray(top.memory) ? top.memory.slice(0, rows) : null,
+      }
+    }
+
     function errorText(t, error) {
       switch (error?.code) {
         case 'timeout':
@@ -566,59 +686,60 @@ window.__ModuleLoader__.load({
       }
     }
 
-    function sparkPoints(values) {
-      const points = values.filter(Number.isFinite)
-      if (points.length === 0) return null
-      const plotted = points.length === 1 ? [points[0], points[0]] : points
-      return plotted
-        .map((value, index) => {
-          const x = (index / (plotted.length - 1)) * 100
-          const y = 23 - (clamp(value, 0, 100) / 100) * 21
-          return `${x.toFixed(2)},${y.toFixed(2)}`
-        })
-        .join(' ')
-    }
-
     /* ------------------------------------------------------------------ *
      * Presentational components
      * ------------------------------------------------------------------ */
 
-    function Sparkline({ values, label, tone }) {
-      return h(
-        'svg',
-        {
-          className: `dsh-hm-spark dsh-hm-spark-${tone}`,
-          viewBox: '0 0 100 24',
-          preserveAspectRatio: 'none',
-          role: 'img',
-          'aria-label': label,
-        },
-        h('line', {
-          x1: 0,
-          y1: 23.5,
-          x2: 100,
-          y2: 23.5,
-          className: 'dsh-hm-spark-axis',
-        }),
-        sparkPoints(values)
-          ? h('polyline', {
-              points: sparkPoints(values),
-              className: 'dsh-hm-spark-line',
-              fill: 'none',
-              vectorEffect: 'non-scaling-stroke',
-            })
-          : null,
-      )
-    }
-
-    function Meter({ pct, tone }) {
+    /**
+     * One radial gauge: a 76px ring with the whole-number percentage in the
+     * middle and exact context underneath. The arc carries the tone, so a
+     * warning reads before the number does.
+     */
+    function Dial({ label, pct, tone, foot, title }) {
+      const value = Number.isFinite(pct) ? clampPct(pct) : null
+      const arc = value === null ? 0 : value
+      const aria = value === null ? label : `${label} ${Math.round(value)}%`
       return h(
         'div',
-        { className: `dsh-hm-bar dsh-hm-tone-${tone}` },
-        h('div', {
-          className: 'dsh-hm-fill',
-          style: { width: `${clampPct(pct)}%` },
-        }),
+        { className: 'dsh-hm-dial-cell' },
+        h(
+          'div',
+          {
+            className: `dsh-hm-dial dsh-hm-tone-${tone}`,
+            role: 'img',
+            'aria-label': aria,
+            title: title ?? aria,
+          },
+          h(
+            'svg',
+            { viewBox: '0 0 76 76', 'aria-hidden': 'true' },
+            h('circle', { className: 'dsh-hm-dial-track', cx: 38, cy: 38, r: 32 }),
+            h('circle', {
+              className: 'dsh-hm-dial-arc',
+              cx: 38,
+              cy: 38,
+              r: 32,
+              pathLength: 100,
+              strokeDasharray: `${arc} ${100 - arc}`,
+            }),
+          ),
+          h(
+            'div',
+            { className: 'dsh-hm-dial-center' },
+            h(
+              'div',
+              { className: 'dsh-hm-dial-pct' },
+              h(
+                'span',
+                { className: 'dsh-hm-dial-num' },
+                value === null ? '—' : String(Math.round(value)),
+              ),
+              value === null ? null : h('span', { className: 'dsh-hm-dial-unit' }, '%'),
+            ),
+            h('span', { className: 'dsh-hm-dial-name' }, label),
+          ),
+        ),
+        h('span', { className: 'dsh-hm-dial-foot' }, foot),
       )
     }
 
@@ -717,7 +838,7 @@ window.__ModuleLoader__.load({
     }
 
     function PanelBody({ t, snapshot, pinned, onRetry }) {
-      const { data, error, series, status } = snapshot
+      const { data, error, status } = snapshot
       if (!data) {
         if (status === 'error') return h(EmptyErrorPanel, { t, error, onRetry })
         return h(LoadingPanel, { t })
@@ -733,9 +854,68 @@ window.__ModuleLoader__.load({
       const thermal = data.thermal
       const processInfo = data.process
       const cores = data.host?.cores ?? data.host?.availableParallelism ?? null
-      const cpuTone = toneFor(cpu.usagePct)
-      const memoryTone = toneFor(memory?.usedPct)
-      const loadTone = toneFor(cpu.loadPct)
+      const swap =
+        memory && memory.swapTotalBytes > 0
+          ? { used: memory.swapUsedBytes, total: memory.swapTotalBytes, pct: memory.swapUsedPct }
+          : null
+
+      const procs = topRows(data)
+      const cpuRows = procs?.cpu ?? []
+      const memRows = procs?.memory ?? []
+      // The policy arrives with every Linux snapshot; the rows only after the
+      // first on-demand scan.
+      const procsPending = procs !== null && procs.cpu === null && procs.memory === null
+      const procsEmpty =
+        procs !== null && !procsPending && cpuRows.length === 0 && memRows.length === 0
+      const procRow = (row, value, kind) =>
+        h(
+          'div',
+          { className: 'dsh-hm-proc-row', key: `${kind}-${row.pid}` },
+          h(
+            'span',
+            { className: 'dsh-hm-proc-name', title: `${row.name} · PID ${row.pid}` },
+            row.name,
+          ),
+          h('span', { className: 'dsh-hm-proc-value' }, value),
+        )
+      const procCols = (cpuRows.length > 0 ? 1 : 0) + (memRows.length > 0 ? 1 : 0)
+      const procList = procs
+        ? h(
+            'div',
+            { className: 'dsh-hm-proc-section' },
+            h('div', { className: 'dsh-hm-proc-title' }, t('topProcesses', { n: procs.rows })),
+            procsPending
+              ? h('div', { className: 'dsh-hm-hint' }, t('topSampling'))
+              : procsEmpty
+                ? h('div', { className: 'dsh-hm-hint' }, t('topEmpty'))
+                : h(
+                    'div',
+                    {
+                      className: 'dsh-hm-proc-cols',
+                      style: {
+                        gridTemplateColumns: `repeat(${procCols || 1}, minmax(0, 1fr))`,
+                      },
+                    },
+                    cpuRows.length > 0
+                      ? h(
+                          'div',
+                          { className: 'dsh-hm-proc-col' },
+                          h('div', { className: 'dsh-hm-proc-col-title' }, t('topCpu')),
+                          ...cpuRows.map(row => procRow(row, fmtPct(row.cpuPct), 'cpu')),
+                        )
+                      : null,
+                    memRows.length > 0
+                      ? h(
+                          'div',
+                          { className: 'dsh-hm-proc-col' },
+                          h('div', { className: 'dsh-hm-proc-col-title' }, t('topMemory')),
+                          ...memRows.map(row => procRow(row, fmtBytes(row.rssBytes), 'mem')),
+                        )
+                      : null,
+                  ),
+          )
+        : null
+
       const containerMemory = cgroup?.memoryLimitBytes
         ? cgroup.memoryUsedBytes !== null && cgroup.memoryUsedBytes !== undefined
           ? `${fmtBytes(cgroup.memoryUsedBytes)} / ${fmtBytes(cgroup.memoryLimitBytes)}`
@@ -754,6 +934,162 @@ window.__ModuleLoader__.load({
       const pressure =
         worst && (worstTone === 'warn' || worstTone === 'danger') ? worst : null
 
+      const dials = [
+        h(Dial, {
+          key: 'cpu',
+          label: t('cpu'),
+          pct: cpu.usagePct,
+          tone: toneFor(cpu.usagePct),
+          foot: cores ? t('cores', { n: cores }) : '—',
+          title: `${t('cpu')} ${fmtPct(cpu.usagePct, 1)}${cores ? ` · ${t('cores', { n: cores })}` : ''}`,
+        }),
+        h(Dial, {
+          key: 'memory',
+          label: t('memory'),
+          pct: memory?.usedPct,
+          tone: toneFor(memory?.usedPct),
+          foot: memory ? fmtPair(memory.usedBytes, memory.totalBytes) : t('missing'),
+          title: memory
+            ? `${t('memory')} ${fmtPct(memory.usedPct, 1)} · ${fmtBytes(memory.usedBytes)} / ${fmtBytes(memory.totalBytes)}`
+            : t('missing'),
+        }),
+        h(Dial, {
+          key: 'disk',
+          label: t('disk'),
+          pct: disk?.usedPct,
+          tone: toneFor(disk?.usedPct),
+          foot: disk ? fmtPair(disk.usedBytes, disk.totalBytes) : t('notAvailable'),
+          title: disk
+            ? `${t('disk')} ${fmtPct(disk.usedPct, 1)} · ${fmtBytes(disk.usedBytes)} / ${fmtBytes(disk.totalBytes)}`
+            : t('notAvailable'),
+        }),
+      ]
+      if (Array.isArray(cpu.load) && Number.isFinite(cpu.loadPct)) {
+        dials.push(
+          h(Dial, {
+            key: 'load',
+            label: t('load'),
+            pct: cpu.loadPct,
+            tone: toneFor(cpu.loadPct),
+            foot: loadStatus(t, cpu.loadPct),
+            title: `${t('load')} ${fmtPct(cpu.loadPct, 1)} · ${t('detailLoad', {
+              one: fmtLoad(cpu.load[0]),
+              five: fmtLoad(cpu.load[1]),
+              fifteen: fmtLoad(cpu.load[2]),
+            })}`,
+          }),
+        )
+      }
+
+      const pressureLine = pressure
+        ? h(
+            'div',
+            { className: `dsh-hm-pressure dsh-hm-tone-${worstTone}` },
+            h('span', { className: 'dsh-hm-pressure-dot', 'aria-hidden': 'true' }),
+            h('span', { className: 'dsh-hm-pressure-lead' }, t('pressureLead')),
+            h(
+              'span',
+              { className: 'dsh-hm-pressure-value' },
+              `${t(pressure.labelKey)} ${fmtPct(pressure.pct)}`,
+            ),
+            pressure.key === 'memory' && memory
+              ? h(
+                  'span',
+                  { className: 'dsh-hm-pressure-extra' },
+                  `· ${fmtBytes(memory.usedBytes)} / ${fmtBytes(memory.totalBytes)}`,
+                )
+              : pressure.key === 'disk' && disk
+                ? h(
+                    'span',
+                    { className: 'dsh-hm-pressure-extra' },
+                    `· ${t('freeLeft', { free: fmtBytes(disk.freeBytes) })}`,
+                  )
+                : null,
+          )
+        : null
+
+      const netRow = network
+        ? h(
+            'div',
+            { className: 'dsh-hm-net' },
+            h('span', { className: 'dsh-hm-net-label' }, t('network')),
+            h(
+              'span',
+              { className: 'dsh-hm-net-rates' },
+              h(
+                'span',
+                {
+                  className: 'dsh-hm-net-rate',
+                  'aria-label': `${t('networkDown')} ${fmtRate(network.rxBps)}`,
+                },
+                h('span', { className: 'dsh-hm-net-arrow', 'aria-hidden': 'true' }, '↓'),
+                fmtRate(network.rxBps),
+              ),
+              h(
+                'span',
+                {
+                  className: 'dsh-hm-net-rate',
+                  'aria-label': `${t('networkUp')} ${fmtRate(network.txBps)}`,
+                },
+                h('span', { className: 'dsh-hm-net-arrow', 'aria-hidden': 'true' }, '↑'),
+                fmtRate(network.txBps),
+              ),
+            ),
+          )
+        : null
+
+      const meta = [
+        h(Detail, {
+          key: 'uptime',
+          label: t('uptime'),
+          value: fmtDuration(data.uptimeSec, t),
+        }),
+        processInfo
+          ? h(Detail, {
+              key: 'process',
+              label: t('process'),
+              value: t('processDetail', {
+                pid: processInfo.pid,
+                rss: fmtBytes(processInfo.rssBytes),
+              }),
+            })
+          : null,
+        swap
+          ? h(Detail, {
+              key: 'swap',
+              label: t('swap'),
+              value: `${fmtBytes(swap.used)} / ${fmtBytes(swap.total)} · ${fmtPct(swap.pct)}`,
+            })
+          : null,
+        data.host?.cpuModel
+          ? h(Detail, {
+              key: 'processor',
+              label: t('processor'),
+              value: `${data.host.cpuModel}${data.host.arch ? ` · ${data.host.arch}` : ''}`,
+            })
+          : null,
+        thermal
+          ? h(Detail, {
+              key: 'thermal',
+              label: t('temperature'),
+              value: `${thermal.celsius.toFixed(1)} °C`,
+              title: thermal.zone,
+            })
+          : null,
+        cgroup && (cgroup.cpuQuotaCores || cgroup.memoryLimitBytes)
+          ? h(Detail, {
+              key: 'container',
+              label: t('container'),
+              value: t('containerDetail', {
+                cpu: cgroup.cpuQuotaCores
+                  ? t('cores', { n: cgroup.cpuQuotaCores })
+                  : t('notAvailable'),
+                mem: containerMemory ?? t('notAvailable'),
+              }),
+            })
+          : null,
+      ]
+
       return h(
         React.Fragment,
         null,
@@ -761,199 +1097,18 @@ window.__ModuleLoader__.load({
         error && error.code !== 'warming'
           ? h(ErrorBanner, { t, error, onRetry })
           : null,
-        pressure
-          ? h(
-              'div',
-              { className: `dsh-hm-pressure dsh-hm-tone-${worstTone}` },
-              h('span', { className: 'dsh-hm-pressure-key' }, t('pressureLead')),
-              h(
-                'span',
-                { className: 'dsh-hm-pressure-value' },
-                `${t(pressure.labelKey)} ${fmtPct(pressure.pct)}`,
-                pressure.key === 'disk' && disk
-                  ? ` · ${t('freeLeft', { free: fmtBytes(disk.freeBytes) })}`
-                  : '',
-              ),
-            )
-          : null,
+        pressureLine,
         h(
           'div',
-          { className: 'dsh-hm-hero' },
-          h(
-            'div',
-            null,
-            h('div', { className: 'dsh-hm-label' }, t('cpu')),
-            h('div', { className: 'dsh-hm-hero-value' }, fmtPct(cpu.usagePct, 1)),
-          ),
-          h(
-            'div',
-            { className: 'dsh-hm-hero-meta' },
-            cores ? h('div', null, t('cores', { n: cores })) : null,
-            Array.isArray(cpu.load)
-              ? h('div', null, `${t('load')} ${fmtLoad(cpu.load[0])}`)
-              : null,
-          ),
+          {
+            className: 'dsh-hm-dials',
+            style: { gridTemplateColumns: `repeat(${dials.length}, minmax(0, 1fr))` },
+          },
+          ...dials,
         ),
-        h(Sparkline, {
-          values: series.map(point => point.cpu),
-          label: t('sparkCpu'),
-          tone: cpuTone,
-        }),
-
-        h(
-          'div',
-          { className: 'dsh-hm-section' },
-          h(
-            'div',
-            { className: 'dsh-hm-line' },
-            h('span', { className: 'dsh-hm-label' }, t('memory')),
-            h(
-              'span',
-              { className: 'dsh-hm-value' },
-              memory
-                ? `${fmtBytes(memory.usedBytes)} / ${fmtBytes(memory.totalBytes)} · ${fmtPct(memory.usedPct)}`
-                : t('missing'),
-            ),
-          ),
-          h(Meter, { pct: memory?.usedPct, tone: memoryTone }),
-          memory
-            ? h(Sparkline, {
-                values: series.map(point => point.memory),
-                label: t('sparkMemory'),
-                tone: memoryTone,
-              })
-            : null,
-          memory && memory.swapTotalBytes > 0
-            ? h(
-                'div',
-                { className: 'dsh-hm-subsection' },
-                h(
-                  'div',
-                  { className: 'dsh-hm-line' },
-                  h('span', { className: 'dsh-hm-label' }, t('swap')),
-                  h(
-                    'span',
-                    { className: 'dsh-hm-value' },
-                    `${fmtBytes(memory.swapUsedBytes)} / ${fmtBytes(memory.swapTotalBytes)} · ${fmtPct(memory.swapUsedPct)}`,
-                  ),
-                ),
-                h(Meter, { pct: memory.swapUsedPct, tone: toneFor(memory.swapUsedPct) }),
-              )
-            : null,
-        ),
-
-        h(
-          'div',
-          { className: 'dsh-hm-section' },
-          h(
-            'div',
-            { className: 'dsh-hm-line' },
-            h('span', { className: 'dsh-hm-label' }, t('disk')),
-            h(
-              'span',
-              { className: 'dsh-hm-value' },
-              disk
-                ? `${fmtBytes(disk.usedBytes)} / ${fmtBytes(disk.totalBytes)} · ${fmtPct(disk.usedPct)}`
-                : t('notAvailable'),
-            ),
-          ),
-          disk ? h(Meter, { pct: disk.usedPct, tone: toneFor(disk.usedPct) }) : null,
-        ),
-
-        h(
-          'div',
-          { className: 'dsh-hm-section' },
-          h('div', { className: 'dsh-hm-label' }, t('network')),
-          h(
-            'div',
-            { className: 'dsh-hm-net' },
-            h(
-              'div',
-              { className: 'dsh-hm-net-cell' },
-              h('span', { className: 'dsh-hm-net-arrow', 'aria-hidden': 'true' }, '↓'),
-              h('span', { className: 'dsh-hm-net-value' }, fmtRate(network?.rxBps)),
-              h('span', { className: 'dsh-hm-net-label' }, t('networkDown')),
-            ),
-            h(
-              'div',
-              { className: 'dsh-hm-net-cell' },
-              h('span', { className: 'dsh-hm-net-arrow', 'aria-hidden': 'true' }, '↑'),
-              h('span', { className: 'dsh-hm-net-value' }, fmtRate(network?.txBps)),
-              h('span', { className: 'dsh-hm-net-label' }, t('networkUp')),
-            ),
-          ),
-        ),
-
-        h(
-          'div',
-          { className: 'dsh-hm-section' },
-          h(
-            'div',
-            { className: 'dsh-hm-detail' },
-            h('span', { className: 'dsh-hm-label' }, t('load')),
-            h(
-              'span',
-              { className: 'dsh-hm-value' },
-              Array.isArray(cpu.load)
-                ? t('detailLoad', {
-                    one: fmtLoad(cpu.load[0]),
-                    five: fmtLoad(cpu.load[1]),
-                    fifteen: fmtLoad(cpu.load[2]),
-                  })
-                : t('notAvailable'),
-            ),
-          ),
-          Number.isFinite(cpu.loadPct) && cores
-            ? h(
-                'div',
-                { className: 'dsh-hm-hint' },
-                h(
-                  'span',
-                  { className: `dsh-hm-tone-text dsh-hm-tone-${loadTone}` },
-                  t('loadPerCore', { pct: fmtPct(cpu.loadPct), n: cores }),
-                ),
-              )
-            : null,
-          h(
-            'div',
-            { className: 'dsh-hm-details' },
-            h(Detail, { label: t('uptime'), value: fmtDuration(data.uptimeSec, t) }),
-            processInfo
-              ? h(Detail, {
-                  label: t('process'),
-                  value: t('processDetail', {
-                    pid: processInfo.pid,
-                    rss: fmtBytes(processInfo.rssBytes),
-                  }),
-                })
-              : null,
-            data.host?.cpuModel
-              ? h(Detail, {
-                  label: t('processor'),
-                  value: `${data.host.cpuModel}${data.host.arch ? ` · ${data.host.arch}` : ''}`,
-                })
-              : null,
-            thermal
-              ? h(Detail, {
-                  label: t('temperature'),
-                  value: `${thermal.celsius.toFixed(1)} °C`,
-                  title: thermal.zone,
-                })
-              : null,
-            cgroup && (cgroup.cpuQuotaCores || cgroup.memoryLimitBytes)
-              ? h(Detail, {
-                  label: t('container'),
-                  value: t('containerDetail', {
-                    cpu: cgroup.cpuQuotaCores
-                      ? t('cores', { n: cgroup.cpuQuotaCores })
-                      : t('notAvailable'),
-                    mem: containerMemory ?? t('notAvailable'),
-                  }),
-                })
-              : null,
-          ),
-        ),
-
+        netRow,
+        h('div', { className: 'dsh-hm-meta' }, ...meta),
+        procList,
         h(
           'div',
           { className: 'dsh-hm-foot' },
@@ -991,6 +1146,17 @@ window.__ModuleLoader__.load({
       const panelRef = React.useRef(null)
       const hoverOpen = React.useRef(null)
       const hoverClose = React.useRef(null)
+
+      // The expanded panel is the only surface that may ask the Host to scan
+      // processes. Closing it drops the demand, so the next poll stops asking.
+      React.useEffect(() => {
+        if (!open || !visible) return undefined
+        store.topOpen += 1
+        refreshNow()
+        return () => {
+          store.topOpen -= 1
+        }
+      }, [open, visible])
 
       const close = React.useCallback(() => {
         if (hoverOpen.current) clearTimeout(hoverOpen.current)
@@ -1099,7 +1265,7 @@ window.__ModuleLoader__.load({
           if (!pill) return
           const rect = pill.getBoundingClientRect()
           const margin = 8
-          const width = Math.min(340, window.innerWidth - margin * 2)
+          const width = Math.min(380, window.innerWidth - margin * 2)
           let left = clamp(rect.right - width, margin, window.innerWidth - width - margin)
           let top = rect.bottom + margin
           let maxHeight = window.innerHeight - top - margin
@@ -1339,6 +1505,108 @@ window.__ModuleLoader__.load({
       )
     }
 
+    /**
+     * One browser-side cap for every reading: the shared poll loop waits at
+     * least this long, so the choice can only be slower than the Host's own
+     * `intervalMs`. It sits outside the ranking row because it applies on
+     * every platform, with or without a process ranking.
+     */
+    function RefreshSettings(props) {
+      const live = useSnapshot(true)
+      const snapshot = props?.snapshot ?? live
+      const t = makeTranslate(props?.t)
+      const [poll, setPoll] = React.useState(readStoredPoll())
+      const label = t('settingRefreshTitle')
+      const hostMs =
+        Number.isFinite(snapshot?.data?.intervalMs) && snapshot.data.intervalMs > 0
+          ? snapshot.data.intervalMs
+          : INTERVAL_FALLBACK
+      const hostSeconds = Math.round(hostMs / 1000)
+
+      return h(
+        'div',
+        { className: 'dsh-hm-setting' },
+        h(
+          'div',
+          { className: 'dsh-hm-setting-text' },
+          h('div', { className: 'dsh-hm-setting-title' }, label),
+          h('div', { className: 'dsh-hm-setting-desc' }, t('settingRefreshDescription')),
+        ),
+        h(
+          'select',
+          {
+            className: 'dsh-hm-select',
+            value: poll,
+            'aria-label': label,
+            onChange: event => {
+              const value = event?.target?.value ?? ''
+              setPoll(value)
+              writeStoredNumber(POLL_KEY, value)
+              // Apply a faster choice now instead of after the old delay.
+              refreshNow()
+            },
+          },
+          h('option', { value: '' }, t('settingFollowHostSeconds', { n: hostSeconds })),
+          h('option', { value: '5000' }, t('secondsOption', { n: 5 })),
+          h('option', { value: '10000' }, t('secondsOption', { n: 10 })),
+          h('option', { value: '30000' }, t('secondsOption', { n: 30 })),
+        ),
+      )
+    }
+
+    /**
+     * The process ranking row: row count only. The browser poll cap above
+     * covers the refresh cadence, so this row appears just where the Host can
+     * rank processes (Linux with a readable /proc).
+     */
+    function ProcessSettings(props) {
+      // Poll only until the Host proves it ranks processes; a Host that
+      // answers without `top` (macOS/Windows) stops the loop for this row.
+      const known = store.snapshot.data
+      const live = useSnapshot(!known || Boolean(known.top))
+      const snapshot = props?.snapshot ?? live
+      const t = makeTranslate(props?.t)
+      const [rows, setRows] = React.useState(readStoredRows())
+      const label = t('settingProcessTitle')
+      const top = snapshot?.data?.top ?? null
+      if (!top) return null
+
+      return h(
+        'div',
+        { className: 'dsh-hm-setting dsh-hm-setting-stacked' },
+        h(
+          'div',
+          { className: 'dsh-hm-setting-text' },
+          h('div', { className: 'dsh-hm-setting-title' }, label),
+          h('div', { className: 'dsh-hm-setting-desc' }, t('settingProcessDescription')),
+        ),
+        h(
+          'div',
+          { className: 'dsh-hm-top-controls', role: 'group', 'aria-label': label },
+          h(
+            'label',
+            { className: 'dsh-hm-top-control' },
+            h('span', { className: 'dsh-hm-top-label' }, t('settingRowsLabel')),
+            h(
+              'select',
+              {
+                className: 'dsh-hm-select',
+                value: rows,
+                'aria-label': t('settingRowsLabel'),
+                onChange: event => {
+                  const value = event?.target?.value ?? ''
+                  setRows(value)
+                  writeStoredNumber(TOP_ROWS_KEY, value)
+                },
+              },
+              h('option', { value: '5' }, t('rowsOption', { n: 5 })),
+              h('option', { value: '10' }, t('rowsOption', { n: 10 })),
+            ),
+          ),
+        ),
+      )
+    }
+
     /* ------------------------------------------------------------------ *
      * Styles
      * ------------------------------------------------------------------ */
@@ -1357,52 +1625,62 @@ window.__ModuleLoader__.load({
 .dsh-hm-key{font-size:10px;line-height:1;letter-spacing:.03em;opacity:.58}
 .dsh-hm-sep{flex:none;width:1px;height:10px;background:var(--dsw-alias-border-l1,currentColor);opacity:.7}
 .dsh-hm-pill .dsh-hm-value{font-size:11.5px;font-weight:550;line-height:1;font-variant-numeric:tabular-nums}
-.dsh-hm-panel{position:fixed;z-index:1000;box-sizing:border-box;width:340px;padding:12px;overflow-y:auto;overscroll-behavior:contain;border:.5px solid var(--dsw-alias-border-l1,currentColor);border-radius:var(--dsw-radius-lg,12px);background:var(--dsw-specific-menu,Canvas);color:var(--dsw-alias-label-primary,CanvasText);box-shadow:var(--dsw-elevation-prominent,0 12px 32px rgba(0,0,0,.18));backdrop-filter:var(--dsw-menu-backdrop-filter);font-family:inherit;font-size:12px;line-height:1.45;animation:dsh-hm-in .12s ease-out}
+.dsh-hm-tone-text.dsh-hm-tone-warn{color:var(--dsw-alias-state-warn-secondary,var(--dsw-alias-state-warn-primary,inherit));opacity:1}
+.dsh-hm-tone-text.dsh-hm-tone-danger{color:var(--dsw-alias-state-error-primary,inherit);opacity:1}
+.dsh-hm-panel{position:fixed;z-index:1000;box-sizing:border-box;width:380px;max-width:calc(100vw - 16px);padding:14px;overflow-y:auto;overscroll-behavior:contain;border:.5px solid var(--dsw-alias-border-l1,currentColor);border-radius:var(--dsw-radius-lg,12px);background:var(--dsw-specific-menu,Canvas);color:var(--dsw-alias-label-primary,CanvasText);box-shadow:var(--dsw-elevation-prominent,0 12px 32px rgba(0,0,0,.18));backdrop-filter:var(--dsw-menu-backdrop-filter);font-family:inherit;font-size:12px;line-height:1.45;animation:dsh-hm-in .12s ease-out}
 .dsh-hm-panel *{box-sizing:border-box}
 .dsh-hm-panel:focus{outline:none}
 @keyframes dsh-hm-in{from{opacity:0;transform:translateY(-3px)}to{opacity:1;transform:none}}
 .dsh-hm-head{display:flex;justify-content:space-between;align-items:flex-start;gap:10px}
 .dsh-hm-head-main{min-width:0}
-.dsh-hm-title{font-size:12.5px;font-weight:600;letter-spacing:.01em}
-.dsh-hm-sub{margin-top:2px;font-size:10.5px;opacity:.56;font-variant-numeric:tabular-nums;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.dsh-hm-pressure{display:flex;align-items:baseline;gap:5px;margin-top:8px;padding:5px 8px;border-radius:var(--dsw-radius-sm,6px);background:color-mix(in srgb,currentColor 6%,transparent);font-size:10.5px;line-height:1.5;font-variant-numeric:tabular-nums}
-.dsh-hm-pressure-key{flex:none;opacity:.6}
-.dsh-hm-pressure-value{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:550}
-.dsh-hm-pressure.dsh-hm-tone-warn .dsh-hm-pressure-value{color:var(--dsw-alias-state-warn-secondary,var(--dsw-alias-state-warn-primary,#d29922))}
-.dsh-hm-pressure.dsh-hm-tone-danger .dsh-hm-pressure-value{color:var(--dsw-alias-state-error-primary,#f85149)}
+.dsh-hm-title{font-size:13px;font-weight:600;letter-spacing:.01em}
+.dsh-hm-sub{margin-top:3px;font-size:10.5px;opacity:.56;font-variant-numeric:tabular-nums;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dsh-hm-pressure{display:flex;align-items:baseline;flex-wrap:wrap;gap:6px;margin-top:11px;font-size:10.5px;line-height:1.5;color:var(--dsw-alias-label-secondary,inherit)}
+.dsh-hm-pressure-dot{flex:none;width:5px;height:5px;border-radius:50%;background:currentColor;align-self:center}
+.dsh-hm-pressure-lead{opacity:.65}
+.dsh-hm-pressure-value{font-weight:550;font-variant-numeric:tabular-nums}
+.dsh-hm-pressure-extra{opacity:.65;font-variant-numeric:tabular-nums}
+.dsh-hm-pressure.dsh-hm-tone-warn .dsh-hm-pressure-dot,.dsh-hm-pressure.dsh-hm-tone-warn .dsh-hm-pressure-value{color:var(--dsw-alias-state-warn-secondary,var(--dsw-alias-state-warn-primary,#d29922))}
+.dsh-hm-pressure.dsh-hm-tone-danger .dsh-hm-pressure-dot,.dsh-hm-pressure.dsh-hm-tone-danger .dsh-hm-pressure-value{color:var(--dsw-alias-state-error-primary,#f85149)}
 .dsh-hm-badge{flex:none;padding:1px 6px;border-radius:999px;font-size:10px;line-height:15px;background:color-mix(in srgb,var(--dsw-alias-state-warn-primary,#d29922) 14%,transparent);color:var(--dsw-alias-state-warn-secondary,var(--dsw-alias-state-warn-primary,#d29922))}
 .dsh-hm-badge-muted{background:color-mix(in srgb,currentColor 8%,transparent);color:inherit;opacity:.6}
-.dsh-hm-label{font-size:10.5px;line-height:1.4;letter-spacing:.02em;opacity:.62}
-.dsh-hm-value{font-size:11.5px;line-height:1.4;font-variant-numeric:tabular-nums;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.dsh-hm-hero{display:flex;justify-content:space-between;align-items:flex-end;gap:12px;margin-top:12px}
-.dsh-hm-hero-value{margin-top:1px;font-size:26px;font-weight:600;line-height:1.05;letter-spacing:-.02em;font-variant-numeric:tabular-nums}
-.dsh-hm-hero-meta{display:grid;gap:3px;justify-items:end;font-size:10.5px;opacity:.58;font-variant-numeric:tabular-nums;text-align:right}
-.dsh-hm-spark{display:block;width:100%;height:36px;margin-top:9px;color:var(--dsw-alias-state-success-primary,#3fb950);overflow:visible}
-.dsh-hm-spark-warn{color:var(--dsw-alias-state-warn-primary,#d29922)}
-.dsh-hm-spark-danger{color:var(--dsw-alias-state-error-primary,#f85149)}
-.dsh-hm-spark-idle{color:var(--dsw-alias-state-idle-primary,currentColor)}
-.dsh-hm-spark-axis{stroke:color-mix(in srgb,currentColor 16%,transparent);stroke-width:1;vector-effect:non-scaling-stroke}
-.dsh-hm-spark-line{stroke:currentColor;stroke-width:1.5;stroke-linejoin:round;stroke-linecap:round;opacity:.9}
-.dsh-hm-section{margin-top:9px;padding-top:9px;border-top:.5px solid var(--dsw-alias-border-l1,currentColor)}
-.dsh-hm-line{display:flex;justify-content:space-between;align-items:baseline;gap:12px;min-width:0}
-.dsh-hm-line .dsh-hm-value{flex:none;max-width:72%}
-.dsh-hm-bar{height:5px;margin-top:7px;overflow:hidden;border-radius:999px;background:color-mix(in srgb,currentColor 10%,transparent)}
-.dsh-hm-fill{height:100%;border-radius:999px;background:var(--dsw-alias-state-business-primary,#4493f8);transition:width .25s ease}
-.dsh-hm-bar.dsh-hm-tone-ok .dsh-hm-fill{background:var(--dsw-alias-state-success-primary,#3fb950)}
-.dsh-hm-bar.dsh-hm-tone-warn .dsh-hm-fill{background:var(--dsw-alias-state-warn-primary,#d29922)}
-.dsh-hm-bar.dsh-hm-tone-danger .dsh-hm-fill{background:var(--dsw-alias-state-error-primary,#f85149)}
-.dsh-hm-subsection{margin-top:10px}
-.dsh-hm-net{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:7px}
-.dsh-hm-net-cell{display:flex;align-items:baseline;gap:6px;min-width:0;padding:6px 8px;border-radius:var(--dsw-radius-sm,6px);background:color-mix(in srgb,currentColor 5%,transparent)}
-.dsh-hm-net-arrow{flex:none;font-size:13px;line-height:1;opacity:.66}
-.dsh-hm-net-value{font-size:12.5px;font-weight:550;line-height:1.3;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.dsh-hm-net-label{margin-left:auto;font-size:10px;opacity:.52;white-space:nowrap}
-.dsh-hm-details{display:grid;gap:7px;margin-top:10px}
-.dsh-hm-detail{display:flex;justify-content:space-between;align-items:baseline;gap:12px;min-width:0}
-.dsh-hm-detail .dsh-hm-value{max-width:70%;text-align:right}
+.dsh-hm-label{font-size:10px;line-height:1.4;letter-spacing:.02em;opacity:.62}
+.dsh-hm-value{font-size:11px;line-height:1.4;font-variant-numeric:tabular-nums;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dsh-hm-dials{display:grid;margin-top:16px;animation:dsh-hm-dials-in .18s ease-out}
+@keyframes dsh-hm-dials-in{from{opacity:0;transform:translateY(3px)}to{opacity:1;transform:none}}
+.dsh-hm-dial-cell{display:flex;flex-direction:column;align-items:center;gap:7px;min-width:0}
+.dsh-hm-dial{position:relative;width:76px;max-width:100%;aspect-ratio:1;flex:none}
+.dsh-hm-dial svg{display:block;width:100%;height:100%;transform:rotate(-90deg)}
+.dsh-hm-dial-track{fill:none;stroke:color-mix(in srgb,currentColor 10%,transparent);stroke-width:4.5}
+.dsh-hm-dial-arc{fill:none;stroke:currentColor;stroke-width:5;stroke-linecap:round}
+.dsh-hm-dial.dsh-hm-tone-ok .dsh-hm-dial-arc{color:var(--dsw-alias-state-success-primary,#3fb950)}
+.dsh-hm-dial.dsh-hm-tone-warn .dsh-hm-dial-arc{color:var(--dsw-alias-state-warn-primary,#d29922)}
+.dsh-hm-dial.dsh-hm-tone-danger .dsh-hm-dial-arc{color:var(--dsw-alias-state-error-primary,#f85149)}
+.dsh-hm-dial.dsh-hm-tone-idle .dsh-hm-dial-arc{color:currentColor;opacity:.25}
+.dsh-hm-dial-center{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;pointer-events:none}
+.dsh-hm-dial-pct{position:relative;display:flex;align-items:flex-start;justify-content:center;line-height:1}
+.dsh-hm-dial-num{font-size:19px;font-weight:600;line-height:1;letter-spacing:-.035em;font-variant-numeric:tabular-nums}
+.dsh-hm-dial-unit{font-size:9px;line-height:1;opacity:.6}
+.dsh-hm-dial-name{font-size:9.5px;line-height:1;letter-spacing:.04em;opacity:.62}
+.dsh-hm-dial-foot{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:9.5px;line-height:1.2;opacity:.6;font-variant-numeric:tabular-nums}
+.dsh-hm-net{display:flex;align-items:baseline;justify-content:space-between;gap:12px;margin-top:15px;font-size:10.5px}
+.dsh-hm-net-label{opacity:.62}
+.dsh-hm-net-rates{display:flex;gap:14px;font-variant-numeric:tabular-nums}
+.dsh-hm-net-rate{display:inline-flex;align-items:baseline;gap:4px;white-space:nowrap}
+.dsh-hm-net-arrow{font-size:12px;line-height:1;opacity:.45}
+.dsh-hm-meta{display:grid;grid-template-columns:1fr 1fr;gap:9px 18px;margin-top:14px}
+.dsh-hm-detail{display:flex;flex-direction:column;gap:2px;min-width:0}
+.dsh-hm-detail .dsh-hm-label{opacity:.55}
+.dsh-hm-detail .dsh-hm-value{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dsh-hm-proc-section{margin-top:16px}
+.dsh-hm-proc-title{font-size:11px;font-weight:600}
+.dsh-hm-proc-cols{display:grid;gap:0 18px;margin-top:8px}
+.dsh-hm-proc-col{min-width:0}
+.dsh-hm-proc-col-title{font-size:9.5px;opacity:.55;margin-bottom:4px}
+.dsh-hm-proc-row{display:flex;align-items:baseline;justify-content:space-between;gap:8px;font-size:10.5px;padding:2.5px 0;font-variant-numeric:tabular-nums}
+.dsh-hm-proc-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;opacity:.92}
+.dsh-hm-proc-value{flex:none;opacity:.7}
 .dsh-hm-hint{margin-top:4px;font-size:10.5px;opacity:.56}
-.dsh-hm-tone-text.dsh-hm-tone-warn{color:var(--dsw-alias-state-warn-secondary,inherit);opacity:1}
-.dsh-hm-tone-text.dsh-hm-tone-danger{color:var(--dsw-alias-state-error-primary,inherit);opacity:1}
 .dsh-hm-banner{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:10px;padding:6px 8px;border-radius:var(--dsw-radius-sm,6px);background:color-mix(in srgb,var(--dsw-alias-state-error-primary,#f85149) 10%,transparent);color:var(--dsw-alias-state-error-primary,#f85149);font-size:10.5px}
 .dsh-hm-banner-text{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .dsh-hm-retry{flex:none;padding:2px 7px;border:1px solid currentColor;border-radius:var(--dsw-radius-sm,6px);background:transparent;color:inherit;font:inherit;font-size:10.5px;line-height:1.5;cursor:pointer;appearance:none}
@@ -1413,10 +1691,10 @@ window.__ModuleLoader__.load({
 .dsh-hm-skeleton-short{width:76%}
 .dsh-hm-skeleton-tiny{width:48%}
 @keyframes dsh-hm-pulse{0%,100%{opacity:.35}50%{opacity:.75}}
-.dsh-hm-foot{display:flex;justify-content:space-between;gap:10px;margin-top:10px;padding-top:8px;border-top:.5px solid var(--dsw-alias-border-l1,currentColor);font-size:10px;line-height:1.4;opacity:.5}
+.dsh-hm-foot{display:flex;justify-content:space-between;gap:10px;margin-top:14px;padding-top:8px;border-top:.5px solid var(--dsw-alias-border-l1,currentColor);font-size:9.5px;line-height:1.4;opacity:.55}
 .dsh-hm-foot span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .dsh-hm-foot-hint{flex:none;opacity:.9}
-@media (prefers-reduced-motion:reduce){.dsh-hm-panel{animation:none}.dsh-hm-fill{transition:none}.dsh-hm-skeleton{animation:none}.dsh-hm-switch,.dsh-hm-switch-knob{transition:none}}
+@media (prefers-reduced-motion:reduce){.dsh-hm-panel,.dsh-hm-dials{animation:none}.dsh-hm-skeleton{animation:none}.dsh-hm-switch,.dsh-hm-switch-knob{transition:none}}
 .dsh-hm-hero-layer{display:contents}
 .dsh-hm-hero-seat{position:absolute;top:12px;right:16px;z-index:1;display:flex;align-items:center;justify-content:flex-end}
 .dsh-hm-hero-seat .dsh-hm-root{height:auto}
@@ -1424,6 +1702,11 @@ window.__ModuleLoader__.load({
 .dsh-hm-setting-text{min-width:0}
 .dsh-hm-setting-title{font-size:14px;line-height:20px;color:var(--dsw-alias-label-primary,inherit)}
 .dsh-hm-setting-desc{margin-top:4px;color:var(--dsw-alias-label-secondary,inherit);font-size:12px;line-height:18px}
+.dsh-hm-setting-stacked{flex-direction:column;align-items:stretch;gap:10px}
+.dsh-hm-top-controls{display:flex;align-items:flex-end;justify-content:flex-start;flex-wrap:wrap;gap:12px}
+.dsh-hm-top-control{display:flex;flex-direction:column;gap:4px}
+.dsh-hm-top-label{font-size:10px;line-height:1;letter-spacing:.02em;opacity:.55}
+.dsh-hm-select{box-sizing:border-box;height:28px;min-width:104px;max-width:100%;padding:0 6px;border:.5px solid var(--dsw-alias-border-l1,currentColor);border-radius:var(--dsw-radius-sm,6px);background:transparent;color:inherit;font:inherit;font-size:12px;line-height:1;cursor:pointer}
 .dsh-hm-switch{box-sizing:border-box;flex:none;display:inline-flex;align-items:center;width:36px;height:20px;margin:0;padding:2px;border:0;border-radius:999px;background:var(--dsw-alias-interactive-bg-active,color-mix(in srgb,currentColor 16%,transparent));cursor:pointer;appearance:none;-webkit-appearance:none;transition:background-color .12s ease}
 .dsh-hm-switch[aria-checked="true"]{background:var(--dsw-alias-state-business-primary,var(--dsw-alias-brand-primary,currentColor))}
 .dsh-hm-switch:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary,currentColor);outline-offset:2px}
@@ -1435,12 +1718,16 @@ window.__ModuleLoader__.load({
 
     function installStyles() {
       if (typeof document === 'undefined') return
-      if (document.querySelector(`style[data-plugin-css="${STYLE_ID}"]`) !== null) return
-      const tag = document.createElement('style')
-      tag.dataset.plugin = 'dsh-host-metrics'
-      tag.dataset.pluginCss = STYLE_ID
+      // Hot reload re-runs this module on the same page, so an existing tag
+      // must be refreshed: a new stylesheet otherwise never reaches the DOM.
+      let tag = document.querySelector(`style[data-plugin-css="${STYLE_ID}"]`)
+      if (tag === null) {
+        tag = document.createElement('style')
+        tag.dataset.plugin = 'dsh-host-metrics'
+        tag.dataset.pluginCss = STYLE_ID
+        document.head.appendChild(tag)
+      }
       tag.textContent = css
-      document.head.appendChild(tag)
     }
 
     installStyles()
@@ -1474,8 +1761,8 @@ window.__ModuleLoader__.load({
           HeroFrameLayer,
         ),
       )
-      ctx.slots.inject('settings.general.item', () =>
-        ctx.slots.register(
+      ctx.slots.inject('settings.general.item', () => {
+        const stopSwitch = ctx.slots.register(
           {
             name: 'settings.general.item',
             id: 'host-metrics',
@@ -1483,8 +1770,31 @@ window.__ModuleLoader__.load({
             locale: 'host-metrics',
           },
           VisibilitySwitch,
-        ),
-      )
+        )
+        const stopRefresh = ctx.slots.register(
+          {
+            name: 'settings.general.item',
+            id: 'host-metrics-refresh',
+            order: 31,
+            locale: 'host-metrics',
+          },
+          RefreshSettings,
+        )
+        const stopProcess = ctx.slots.register(
+          {
+            name: 'settings.general.item',
+            id: 'host-metrics-process',
+            order: 32,
+            locale: 'host-metrics',
+          },
+          ProcessSettings,
+        )
+        return () => {
+          stopSwitch()
+          stopRefresh()
+          stopProcess()
+        }
+      })
     }
 
     return { inject, apply }

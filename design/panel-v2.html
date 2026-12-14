@@ -1,0 +1,321 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>主机资源 · 面板设计稿</title>
+<style>
+  :root{
+    --canvas:#15171a;
+    --screen:#1b1d21;
+    --bar:#202226;
+    --panel:#232529;
+    --line:rgba(255,255,255,.075);
+    --text:#e9eaed;
+    --muted:#9ba0a9;
+    --faint:#8a8f98;
+    --track:rgba(255,255,255,.09);
+    --ok:#3fb950;
+    --warn:#d29922;
+    --danger:#f85149;
+    --accent:#4c8df6;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0}
+  body{
+    background:var(--canvas);
+    color:var(--text);
+    font-family:"SF Pro Text","Segoe UI","PingFang SC","Noto Sans SC",system-ui,sans-serif;
+    font-size:13px;
+    line-height:1.45;
+    -webkit-font-smoothing:antialiased;
+  }
+  .sheet{max-width:1120px;margin:0 auto;padding:48px 32px 64px}
+  .sheet-head{display:flex;align-items:baseline;justify-content:space-between;gap:24px;margin-bottom:28px}
+  .sheet-title{font-size:20px;font-weight:600;letter-spacing:.01em;margin:0}
+  .sheet-sub{font-size:12px;color:var(--muted);margin:0}
+  .frames{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:28px}
+  figure{margin:0;min-width:0}
+  figcaption{display:flex;align-items:baseline;justify-content:space-between;gap:12px;margin-bottom:10px;font-size:11px;color:var(--muted)}
+  figcaption strong{font-weight:600;color:var(--text);font-size:12px}
+  .screen{background:var(--screen);border:1px solid var(--line);border-radius:14px;padding:0 0 18px;overflow:hidden}
+  .topbar{display:flex;align-items:center;justify-content:space-between;gap:16px;height:44px;padding:0 14px;border-bottom:1px solid var(--line);background:var(--bar)}
+  .session{font-size:12px;font-weight:550;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .pill{display:inline-flex;align-items:center;gap:6px;height:26px;padding:0 9px;border:.5px solid var(--line);border-radius:999px;font-size:11.5px;color:var(--text);white-space:nowrap}
+  .dot{width:6px;height:6px;border-radius:50%;background:var(--ok);flex:none}
+  .dot.warn{background:var(--warn)}
+  .dot.danger{background:var(--danger)}
+  .pill .k{font-size:10px;color:var(--muted);letter-spacing:.02em}
+  .pill .n{font-variant-numeric:tabular-nums}
+  .pill .sep{width:1px;height:10px;background:var(--line)}
+  .panel{width:380px;max-width:calc(100% - 28px);margin:18px auto 0;background:var(--panel);border:.5px solid var(--line);border-radius:16px;padding:14px;box-shadow:0 14px 34px rgba(0,0,0,.28)}
+  .panel-head{display:flex;align-items:flex-start;justify-content:space-between;gap:10px}
+  .panel-title{font-size:13px;font-weight:600;letter-spacing:.01em}
+  .panel-sub{margin-top:3px;font-size:10.5px;color:var(--muted);font-variant-numeric:tabular-nums}
+  .pressure{display:flex;align-items:baseline;gap:6px;margin-top:11px;font-size:10.5px;color:var(--muted)}
+  .pressure .lead{color:var(--faint)}
+  .pressure .value{color:var(--warn);font-weight:550;font-variant-numeric:tabular-nums}
+  .dials{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));margin-top:17px}
+  .dials[data-count="3"]{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .dial-cell{display:flex;flex-direction:column;align-items:center;gap:7px;min-width:0}
+  .dial{position:relative;width:76px;height:76px;flex:none}
+  .dial svg{display:block;width:76px;height:76px;transform:rotate(-90deg)}
+  .dial .track{fill:none;stroke:var(--track);stroke-width:4.5}
+  .dial .arc{fill:none;stroke:var(--ok);stroke-width:5;stroke-linecap:round}
+  .dial[data-tone="warn"] .arc{stroke:var(--warn)}
+  .dial[data-tone="danger"] .arc{stroke:var(--danger)}
+  .dial-center{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px;pointer-events:none}
+  .pct-line{display:flex;align-items:baseline;gap:1px}
+  .pct{font-size:19px;font-weight:600;letter-spacing:-.035em;font-variant-numeric:tabular-nums;line-height:1}
+  .unit{font-size:9px;color:var(--muted);line-height:1}
+  .dial-name{font-size:9.5px;color:var(--muted);letter-spacing:.04em;line-height:1}
+  .dial-foot{font-size:9.5px;color:var(--faint);font-variant-numeric:tabular-nums;white-space:nowrap;letter-spacing:.01em}
+  .net{display:flex;align-items:baseline;justify-content:space-between;gap:12px;margin-top:16px;font-size:10.5px}
+  .net .net-label{color:var(--muted)}
+  .net .rates{display:flex;gap:14px;color:var(--text);font-variant-numeric:tabular-nums}
+  .net .arrow{color:var(--faint);margin-right:4px}
+  .meta{display:grid;grid-template-columns:1fr 1fr;gap:9px 18px;margin-top:14px}
+  .meta .k{font-size:10px;color:var(--faint);letter-spacing:.02em}
+  .meta .v{font-size:11px;color:var(--text);font-variant-numeric:tabular-nums;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .proc{margin-top:17px}
+  .proc-head{display:flex;align-items:baseline;justify-content:space-between}
+  .proc-title{font-size:11px;font-weight:600}
+  .proc-hint{font-size:9.5px;color:var(--faint)}
+  .proc-cols{display:grid;grid-template-columns:1fr 1fr;gap:0 18px;margin-top:8px}
+  .proc-col-title{font-size:9.5px;color:var(--muted);margin-bottom:4px}
+  .proc-row{display:flex;align-items:baseline;justify-content:space-between;gap:8px;font-size:10.5px;padding:2.5px 0}
+  .proc-row .name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text)}
+  .proc-row .val{color:var(--muted);font-variant-numeric:tabular-nums;flex:none}
+  .panel-foot{display:flex;align-items:baseline;justify-content:space-between;gap:12px;margin-top:14px;font-size:9.5px;color:var(--faint)}
+  .notes{margin-top:44px;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:28px;border-top:1px solid var(--line);padding-top:26px}
+  .note h3{margin:0 0 6px;font-size:12px;font-weight:600}
+  .note p{margin:0;font-size:11.5px;line-height:1.6;color:var(--muted)}
+  .note .accent{color:var(--text)}
+  .foot-line{margin-top:28px;font-size:10.5px;color:var(--faint)}
+  @media (max-width:900px){
+    .frames{grid-template-columns:minmax(0,1fr)}
+    .notes{grid-template-columns:minmax(0,1fr)}
+  }
+</style>
+</head>
+<body>
+<main class="sheet">
+  <header class="sheet-head">
+    <div>
+      <h1 class="sheet-title">主机资源 · 面板设计稿</h1>
+      <p class="sheet-sub">把“百分比 + 进度条”换成四个表盘，一眼先看形状，再看数字。左侧 Linux 完整状态，右侧 Windows 只保留可测项。</p>
+    </div>
+  </header>
+
+  <div class="frames">
+    <figure>
+      <figcaption><strong>Linux</strong><span>4 个表盘 · 含负载与网络</span></figcaption>
+      <div class="screen">
+        <div class="topbar">
+          <span class="session">主机资源</span>
+          <span class="pill">
+            <span class="dot warn"></span>
+            <span class="k">CPU</span><span class="n">19%</span>
+            <span class="sep"></span>
+            <span class="k">内存</span><span class="n">79%</span>
+          </span>
+        </div>
+        <section class="panel">
+          <div class="panel-head">
+            <div>
+              <div class="panel-title">主机资源</div>
+              <div class="panel-sub">dsh-dev · 刚刚更新</div>
+            </div>
+          </div>
+          <div class="pressure">
+            <span class="dot warn"></span>
+            <span class="lead">最紧张：</span>
+            <span class="value">内存 79%</span>
+            <span>· 1.34 / 1.70 GB</span>
+          </div>
+
+          <div class="dials" data-count="4">
+            <div class="dial-cell">
+              <div class="dial" data-tone="ok" role="img" aria-label="CPU 19%">
+                <svg viewBox="0 0 76 76"><circle class="track" cx="38" cy="38" r="32"/><circle class="arc" cx="38" cy="38" r="32" pathLength="100" stroke-dasharray="19 81"/></svg>
+                <div class="dial-center">
+                  <div class="pct-line"><span class="pct">19</span><span class="unit">%</span></div>
+                  <span class="dial-name">CPU</span>
+                </div>
+              </div>
+              <div class="dial-foot">2 核</div>
+            </div>
+            <div class="dial-cell">
+              <div class="dial" data-tone="warn" role="img" aria-label="内存 79%">
+                <svg viewBox="0 0 76 76"><circle class="track" cx="38" cy="38" r="32"/><circle class="arc" cx="38" cy="38" r="32" pathLength="100" stroke-dasharray="79 21"/></svg>
+                <div class="dial-center">
+                  <div class="pct-line"><span class="pct">79</span><span class="unit">%</span></div>
+                  <span class="dial-name">内存</span>
+                </div>
+              </div>
+              <div class="dial-foot">1.34 / 1.70 GB</div>
+            </div>
+            <div class="dial-cell">
+              <div class="dial" data-tone="ok" role="img" aria-label="磁盘 33%">
+                <svg viewBox="0 0 76 76"><circle class="track" cx="38" cy="38" r="32"/><circle class="arc" cx="38" cy="38" r="32" pathLength="100" stroke-dasharray="33 67"/></svg>
+                <div class="dial-center">
+                  <div class="pct-line"><span class="pct">33</span><span class="unit">%</span></div>
+                  <span class="dial-name">磁盘</span>
+                </div>
+              </div>
+              <div class="dial-foot">12.8 / 39.3 GB</div>
+            </div>
+            <div class="dial-cell">
+              <div class="dial" data-tone="ok" role="img" aria-label="负载 24%">
+                <svg viewBox="0 0 76 76"><circle class="track" cx="38" cy="38" r="32"/><circle class="arc" cx="38" cy="38" r="32" pathLength="100" stroke-dasharray="24 76"/></svg>
+                <div class="dial-center">
+                  <div class="pct-line"><span class="pct">24</span><span class="unit">%</span></div>
+                  <span class="dial-name">负载</span>
+                </div>
+              </div>
+              <div class="dial-foot">运行流畅</div>
+            </div>
+          </div>
+
+          <div class="net">
+            <span class="net-label">网络</span>
+            <span class="rates">
+              <span><span class="arrow">↓</span>1.3 KB/s</span>
+              <span><span class="arrow">↑</span>1.8 KB/s</span>
+            </span>
+          </div>
+
+          <div class="meta">
+            <div><div class="k">运行时长</div><div class="v">2 天 4 小时</div></div>
+            <div><div class="k">DSH 进程</div><div class="v">PID 8123 · 78 MB</div></div>
+            <div><div class="k">温度</div><div class="v">61.0 °C</div></div>
+            <div><div class="k">容器</div><div class="v">2 核 · 1.0 GB</div></div>
+          </div>
+
+          <div class="proc">
+            <div class="proc-head">
+              <span class="proc-title">进程前 5</span>
+              <span class="proc-hint">CPU 与内存各前 5</span>
+            </div>
+            <div class="proc-cols">
+              <div>
+                <div class="proc-col-title">按 CPU</div>
+                <div class="proc-row"><span class="name">node</span><span class="val">12.4%</span></div>
+                <div class="proc-row"><span class="name">code</span><span class="val">3.1%</span></div>
+                <div class="proc-row"><span class="name">dsh</span><span class="val">2.6%</span></div>
+                <div class="proc-row"><span class="name">rg</span><span class="val">1.8%</span></div>
+                <div class="proc-row"><span class="name">bash</span><span class="val">0.9%</span></div>
+              </div>
+              <div>
+                <div class="proc-col-title">按内存</div>
+                <div class="proc-row"><span class="name">dsh</span><span class="val">312 MB</span></div>
+                <div class="proc-row"><span class="name">node</span><span class="val">186 MB</span></div>
+                <div class="proc-row"><span class="name">code</span><span class="val">154 MB</span></div>
+                <div class="proc-row"><span class="name">rg</span><span class="val">42 MB</span></div>
+                <div class="proc-row"><span class="name">bash</span><span class="val">18 MB</span></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="panel-foot">
+            <span>Node v24.22.0 · linux · 2 天</span>
+            <span>点击固定</span>
+          </div>
+        </section>
+      </div>
+    </figure>
+
+    <figure>
+      <figcaption><strong>Windows</strong><span>3 个表盘 · 负载、网络、进程榜隐藏</span></figcaption>
+      <div class="screen">
+        <div class="topbar">
+          <span class="session">主机资源</span>
+          <span class="pill">
+            <span class="dot warn"></span>
+            <span class="k">CPU</span><span class="n">19%</span>
+            <span class="sep"></span>
+            <span class="k">内存</span><span class="n">79%</span>
+          </span>
+        </div>
+        <section class="panel">
+          <div class="panel-head">
+            <div>
+              <div class="panel-title">主机资源</div>
+              <div class="panel-sub">workstation · 刚刚更新</div>
+            </div>
+          </div>
+          <div class="pressure">
+            <span class="dot warn"></span>
+            <span class="lead">最紧张：</span>
+            <span class="value">内存 79%</span>
+            <span>· 1.34 / 1.70 GB</span>
+          </div>
+
+          <div class="dials" data-count="3">
+            <div class="dial-cell">
+              <div class="dial" data-tone="ok" role="img" aria-label="CPU 19%">
+                <svg viewBox="0 0 76 76"><circle class="track" cx="38" cy="38" r="32"/><circle class="arc" cx="38" cy="38" r="32" pathLength="100" stroke-dasharray="19 81"/></svg>
+                <div class="dial-center">
+                  <div class="pct-line"><span class="pct">19</span><span class="unit">%</span></div>
+                  <span class="dial-name">CPU</span>
+                </div>
+              </div>
+              <div class="dial-foot">8 核</div>
+            </div>
+            <div class="dial-cell">
+              <div class="dial" data-tone="warn" role="img" aria-label="内存 79%">
+                <svg viewBox="0 0 76 76"><circle class="track" cx="38" cy="38" r="32"/><circle class="arc" cx="38" cy="38" r="32" pathLength="100" stroke-dasharray="79 21"/></svg>
+                <div class="dial-center">
+                  <div class="pct-line"><span class="pct">79</span><span class="unit">%</span></div>
+                  <span class="dial-name">内存</span>
+                </div>
+              </div>
+              <div class="dial-foot">12.6 / 16.0 GB</div>
+            </div>
+            <div class="dial-cell">
+              <div class="dial" data-tone="ok" role="img" aria-label="磁盘 33%">
+                <svg viewBox="0 0 76 76"><circle class="track" cx="38" cy="38" r="32"/><circle class="arc" cx="38" cy="38" r="32" pathLength="100" stroke-dasharray="33 67"/></svg>
+                <div class="dial-center">
+                  <div class="pct-line"><span class="pct">33</span><span class="unit">%</span></div>
+                  <span class="dial-name">磁盘</span>
+                </div>
+              </div>
+              <div class="dial-foot">190 / 512 GB</div>
+            </div>
+          </div>
+
+          <div class="meta" style="margin-top:18px">
+            <div><div class="k">运行时长</div><div class="v">2 天 4 小时</div></div>
+            <div><div class="k">DSH 进程</div><div class="v">PID 8123 · 96 MB</div></div>
+            <div><div class="k">处理器</div><div class="v">8 核 · x64</div></div>
+            <div><div class="k">系统</div><div class="v">Windows 11</div></div>
+          </div>
+
+          <div class="panel-foot">
+            <span>Node v24.22.0 · win32</span>
+            <span>点击固定</span>
+          </div>
+        </section>
+      </div>
+    </figure>
+  </div>
+
+  <div class="notes">
+    <div class="note">
+      <h3>弧色就是严重度</h3>
+      <p>不照搬参考图的统一蓝色：弧线用现有的绿 / 黄 / 红三档，和顶栏圆点同一套阈值。颜色只承担信息，<span class="accent">不抢数字</span>；正常时整体安静，异常时一眼能抓到。</p>
+    </div>
+    <div class="note">
+      <h3>中心取整，脚注给精确值</h3>
+      <p>表盘中心只放整数百分比，先回答“高不高”；GB、核数、负载状态放在下方脚注。参考图的两位小数在 76px 的表盘里读不出更多信息，反而更慢。</p>
+    </div>
+    <div class="note">
+      <h3>单行四盘，不做 2×2</h3>
+      <p>面板是 380px 的悬浮卡。2×2 的大表盘（参考图比例）会把进程榜推到折叠线以下；单行 76px 让四项同时入眼。Windows 自动降为三盘，负载、网络、进程榜按能力隐藏。若你更想要参考图的大表盘，可以切 2×2，但面板会到约 620px 高、需要滚动。</p>
+    </div>
+  </div>
+
+  <p class="foot-line">实现映射：SVG 圆环用 <code>pathLength="100"</code> 归一化弧长；展开时表盘整组 180ms 淡入（弧线不做逐帧生长），<code>prefers-reduced-motion</code> 下关闭；面板宽度从 340px 调到 380px。</p>
+</main>
+</body>
+</html>

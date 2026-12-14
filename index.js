@@ -35,7 +35,10 @@ export function apply(ctx, config = {}) {
     requestBody: 'buffered',
     fetch: async (request) => {
       const head = request.method === 'HEAD'
-      const payload = head ? sampler.response() : await sampler.clientResponse()
+      // A ranking is requested explicitly by the client's expanded panel, so
+      // ordinary polls and HEAD keep the fixed tick free of /proc process scans.
+      const query = head ? { top: false } : topQuery(request)
+      const payload = head ? sampler.response() : await sampler.clientResponse(query)
       if (!payload) return jsonResponse({ v: 1, error: 'metrics are warming up' }, 503, head)
       return jsonResponse(payload, 200, head)
     },
@@ -59,6 +62,35 @@ function normalizeConfig(config) {
       : process.cwd(),
     // Off by default: hostnames are identifying and this API is local, not public.
     includeHostname: raw.includeHostname === true,
+    processScanMs: bounded(raw.processScanMs, 500, 60_000, 2_000),
+  }
+}
+
+/**
+ * Clamp a user-configured number, falling back to the default for non-numbers.
+ * @param value Raw value.
+ * @param low Lower bound.
+ * @param high Upper bound.
+ * @param fallback Default.
+ */
+function bounded(value, low, high, fallback) {
+  const number = Number(value)
+  if (!Number.isFinite(number)) return fallback
+  return Math.min(high, Math.max(low, Math.round(number)))
+}
+
+/**
+ * Ranking request from the client's expanded panel: `?top=1&n=<rows>`.
+ * @param request Host fetch request; `url` is relative in tests.
+ */
+function topQuery(request) {
+  try {
+    const params = new URL(request.url ?? '/', 'http://dsh.invalid').searchParams
+    if (params.get('top') !== '1') return { top: false }
+    const rows = Number(params.get('n'))
+    return { top: true, topN: Number.isFinite(rows) && rows > 0 ? rows : undefined }
+  } catch {
+    return { top: false }
   }
 }
 

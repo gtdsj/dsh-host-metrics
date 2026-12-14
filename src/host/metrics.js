@@ -8,6 +8,7 @@
 import { readdir, readFile, statfs } from 'node:fs/promises'
 import os from 'node:os'
 import process from 'node:process'
+import { TopProcessSampler } from './processes.js'
 import { VmStatReader } from './vm-stat.js'
 import {
   clamp,
@@ -39,6 +40,7 @@ export class MetricsSampler {
   #stopped = true
   #thermalZones = null
   #vmStat
+  #top
   #static
 
   /**
@@ -50,6 +52,11 @@ export class MetricsSampler {
     this.#diskPath = options.diskPath
     this.#includeHostname = options.includeHostname
     this.#static = staticHostInfo(this.#includeHostname)
+    // Linux-only and on demand: the fixed tick never scans /proc for processes.
+    this.#top = new TopProcessSampler({
+      scanMs: options.processScanMs,
+      cores: this.#static.cores,
+    })
   }
 
   /**
@@ -91,23 +98,43 @@ export class MetricsSampler {
    * Sample payload with request-time freshness metadata.
    * @returns Snapshot, or null before the first useful tick.
    */
-  response() {
+  /**
+   * Snapshot payload with request-time freshness metadata.
+   * @param options.topN Rows per ranking list; the Host clamps and defaults it.
+   * @returns Snapshot, or null before the first useful tick.
+   */
+  response(options = {}) {
     if (!this.#snapshot) return null
     const ageMs = Math.max(0, Date.now() - this.#snapshot.sampledAt)
     const memory = this.#vmStat?.current
     return {
       ...this.#snapshot,
       ...(memory ? { memory: { ...this.#snapshot.memory, ...memory } } : {}),
+      top: this.#topPayload(options.topN),
       ageMs,
       stale: ageMs > this.#intervalMs * 3,
     }
   }
 
   /** Only GET requests keep vm_stat alive. Keep the OS fallback in the snapshot. */
-  async clientResponse() {
+  async clientResponse(options = {}) {
     const total = this.#snapshot?.memory?.totalBytes
     if (this.#vmStat && !this.#stopped && total) await this.#vmStat.read(total)
-    return this.response()
+    // The client asks for a ranking only while its panel is expanded and a
+    // pressure metric is over the configured threshold.
+    if (options.top) await this.#top.sample()
+    return this.response({ topN: options.topN })
+  }
+
+  /**
+   * Threshold and cadence for the client, plus the latest ranking when one
+   * exists. Platforms without /proc (or without it readable) report null and
+   * the client never renders the section.
+   */
+  #topPayload(rows) {
+    const policy = this.#top.policy()
+    if (!policy) return null
+    return { ...policy, ...(this.#top.view(rows) ?? { cpu: null, memory: null }) }
   }
 
   /**
