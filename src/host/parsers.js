@@ -142,13 +142,15 @@ export function parseCpuMax(text) {
  * Convert a v1 quota/period pair to cores.
  * @param quotaText `cpu.cfs_quota_us`
  * @param periodText `cpu.cfs_period_us`
- * @returns Quota in cores, or null for -1/unparsable.
+ * @returns Quota in cores (millicore precision), or null for -1/unparsable.
  */
 export function parseQuotaCores(quotaText, periodText) {
   const quota = Number(quotaText)
   const period = Number(periodText)
   if (!Number.isFinite(quota) || !Number.isFinite(period) || quota <= 0 || period <= 0) return null
-  return round1(quota / period)
+  const cores = quota / period
+  const rounded = Math.round(cores * 1000) / 1000
+  return rounded > 0 ? rounded : cores
 }
 
 /**

@@ -8,6 +8,7 @@
  */
 
 import { MetricsSampler } from './src/host/metrics.js'
+import { defaultDiskPath } from './src/host/volume.js'
 
 export const name = 'host-metrics'
 
@@ -58,8 +59,8 @@ function normalizeConfig(config) {
       ? Math.min(60_000, Math.max(500, Math.round(interval)))
       : 2_000,
     diskPath: typeof raw.diskPath === 'string' && raw.diskPath.trim() !== ''
-      ? raw.diskPath
-      : process.cwd(),
+      ? raw.diskPath.trim()
+      : defaultDiskPath(),
     // Off by default: hostnames are identifying and this API is local, not public.
     includeHostname: raw.includeHostname === true,
     processScanMs: bounded(raw.processScanMs, 500, 60_000, 2_000),

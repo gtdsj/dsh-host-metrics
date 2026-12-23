@@ -204,6 +204,9 @@ test('registers the session pill, the blank-home seat and the settings switch', 
     assert.ok(dictionary.settingRefreshTitle, `${locale} labels the shared refresh row`)
     assert.ok(dictionary.settingRefreshDescription, `${locale} explains the shared refresh row`)
     assert.match(dictionary.settingFollowHostSeconds, /\{n\}/, `${locale} shows the Host interval in seconds`)
+    assert.match(dictionary.coresLimit, /\{n\}/, `${locale} labels a cgroup CPU capacity`)
+    assert.match(dictionary.hostCores, /\{n\}/, `${locale} labels the host CPU count`)
+    assert.ok(dictionary.loadHost, `${locale} distinguishes host load from a cgroup CPU reading`)
     assert.ok(dictionary.rowsOption.includes('{n}'), `${locale} formats a row count`)
     assert.ok(dictionary.secondsOption.includes('{n}'), `${locale} formats a refresh interval`)
   }
@@ -268,6 +271,7 @@ test('installs exactly one scoped style element covering every seat', () => {
   assert.match(style.textContent, /\.dsh-hm-switch\[aria-checked="true"\]/)
   assert.match(style.textContent, /\.dsh-hm-pressure/)
   assert.match(style.textContent, /\.dsh-hm-pressure\.dsh-hm-tone-danger/)
+  assert.match(style.textContent, /\.dsh-hm-disk-key/)
   assert.match(style.textContent, /\.dsh-hm-proc-name/)
   assert.match(style.textContent, /\.dsh-hm-dial-arc/)
   assert.match(style.textContent, /width:380px/)
@@ -298,7 +302,7 @@ test('the pill tone and worst-first helpers include disk', () => {
   const end = source.indexOf('function errorText')
   assert.ok(start > 0 && end > start, 'helper block is where the test expects it')
   const helpers = new Function(
-    `${source.slice(start, end)}\nreturn { metricSnapshot, worstMetric, combinedTone }`,
+    `${source.slice(start, end)}\nreturn { metricSnapshot, worstMetric, combinedTone, metricLabel, diskName }`,
   )()
 
   assert.equal(helpers.combinedTone(10, 20, 95, false), 'danger')
@@ -312,10 +316,35 @@ test('the pill tone and worst-first helpers include disk', () => {
   assert.equal(worst([90, 89, 60]).key, 'cpu', 'danger outranks warning regardless of order')
   assert.equal(worst([null, null, null]), null, 'missing readings are never the worst')
 
+  const t = key => key
+  assert.equal(helpers.diskName(t, { volume: 'D:' }), 'disk D:')
+  assert.equal(helpers.diskName(t, { volume: '  D:  ' }), 'disk D:')
+  assert.equal(helpers.diskName(t, {}), 'disk', 'older Hosts without a volume still render')
+  assert.equal(helpers.diskName(t, null), 'disk')
+  assert.equal(helpers.metricLabel(t, { key: 'disk', labelKey: 'disk', volume: 'D:' }), 'disk D:')
+  assert.equal(helpers.metricLabel(t, { key: 'cpu', labelKey: 'cpu' }), 'cpu')
+  assert.equal(helpers.metricSnapshot(10, 20, 95, 'D:')[2].volume, 'D:')
+
   assert.match(source, /combinedTone\(cpuPct, memoryPct, diskPct, Boolean\(stale && data\)\)/)
+  assert.match(source, /metricSnapshot\(cpuPct, memoryPct, diskPct, data\?\.disk\?\.volume\)/)
+  assert.match(source, /metricLabel\(t, worst\)/)
+  assert.match(source, /label: diskLabel/)
+  assert.match(source, /dsh-hm-key dsh-hm-disk-key/)
   assert.match(source, /pillLabelWorst/)
   assert.match(source, /showDisk = diskTone === 'warn' \|\| diskTone === 'danger'/)
   assert.match(source, /pressure\.key === 'disk'[\s\S]*freeLeft/)
+})
+
+test('the CPU dial uses the effective capacity and cgroup limit wording', () => {
+  assert.match(source, /finiteOrNull\(data\.cpu\?\.capacityCores\)/)
+  assert.match(source, /data\.cpu\?\.source === 'cgroup'/)
+  assert.match(source, /t\('coresLimit', \{ n: cores \}\)/)
+  assert.match(source, /t\('coresLimit', \{ n: containerCpuCores \}\)/)
+  assert.match(source, /containerParts\.length > 0/)
+  assert.match(source, /containerParts\.join\(' · '\)/)
+  assert.match(source, /const hostCores =\s*finiteOrNull\(data\.host\?\.cores\)/)
+  assert.match(source, /const loadLabel = cpuLimit \? t\('loadHost'\) : t\('load'\)/)
+  assert.match(source, /t\('hostCores', \{ n: hostCores \}\)/)
 })
 
 test('the settings switch shows the stored state and writes the off value', () => {

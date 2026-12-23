@@ -35,6 +35,8 @@ window.__ModuleLoader__.load({
       networkDown: '下行',
       networkUp: '上行',
       load: '负载',
+      loadHost: '负载（宿主机）',
+      hostCores: '宿主机 {n} 核',
       swap: '交换分区',
       uptime: '运行时长',
       process: 'DSH 进程',
@@ -42,6 +44,7 @@ window.__ModuleLoader__.load({
       container: '容器',
       temperature: '温度',
       cores: '{n} 核',
+      coresLimit: '上限 {n} 核',
       detailLoad: '1 分 {one} · 5 分 {five} · 15 分 {fifteen}',
       loadCalm: '运行流畅',
       loadBusy: '偏忙',
@@ -50,7 +53,6 @@ window.__ModuleLoader__.load({
       durationHours: '{hours} 小时 {minutes} 分',
       durationMinutes: '{minutes} 分',
       processDetail: 'PID {pid} · 常驻 {rss}',
-      containerDetail: '{cpu} · 内存 {mem}',
       updatedNow: '刚刚更新',
       updatedAgo: '{seconds} 秒前更新',
       badgeStale: '数据已过期',
@@ -101,6 +103,8 @@ window.__ModuleLoader__.load({
       networkDown: 'down',
       networkUp: 'up',
       load: 'Load',
+      loadHost: 'Load (host)',
+      hostCores: 'host {n} cores',
       swap: 'Swap',
       uptime: 'Uptime',
       process: 'DSH process',
@@ -108,6 +112,7 @@ window.__ModuleLoader__.load({
       container: 'Container',
       temperature: 'Temp',
       cores: '{n} cores',
+      coresLimit: '{n}-core limit',
       detailLoad: '1m {one} · 5m {five} · 15m {fifteen}',
       loadCalm: 'smooth',
       loadBusy: 'busy',
@@ -116,7 +121,6 @@ window.__ModuleLoader__.load({
       durationHours: '{hours}h {minutes}m',
       durationMinutes: '{minutes}m',
       processDetail: 'PID {pid} · RSS {rss}',
-      containerDetail: '{cpu} · {mem} memory',
       updatedNow: 'updated just now',
       updatedAgo: 'updated {seconds}s ago',
       badgeStale: 'stale',
@@ -608,15 +612,29 @@ window.__ModuleLoader__.load({
       return 'ok'
     }
 
+    /** Append a Host-supplied volume identity without inventing one. */
+    function volumeSuffix(volume) {
+      return typeof volume === 'string' && volume.trim() !== '' ? ` ${volume.trim()}` : ''
+    }
+
+    function diskName(t, disk) {
+      return `${t('disk')}${volumeSuffix(disk?.volume)}`
+    }
+
+    function metricLabel(t, metric) {
+      return `${t(metric.labelKey)}${metric.key === 'disk' ? volumeSuffix(metric.volume) : ''}`
+    }
+
     /**
      * The three pressure metrics, in the order the panel shows them. `key`
-     * identifies a metric; `labelKey` names it in the dictionary.
+     * identifies a metric; `labelKey` names it in the dictionary. The disk
+     * carries its volume identity when the Host supplies one.
      */
-    function metricSnapshot(cpuPct, memoryPct, diskPct) {
+    function metricSnapshot(cpuPct, memoryPct, diskPct, diskVolume) {
       return [
         { key: 'cpu', labelKey: 'cpu', pct: cpuPct },
         { key: 'memory', labelKey: 'memory', pct: memoryPct },
-        { key: 'disk', labelKey: 'disk', pct: diskPct },
+        { key: 'disk', labelKey: 'disk', pct: diskPct, volume: diskVolume },
       ]
     }
 
@@ -847,11 +865,22 @@ window.__ModuleLoader__.load({
       const cpu = data.cpu ?? {}
       const memory = data.memory
       const disk = data.disk
+      const diskLabel = diskName(t, disk)
       const network = data.network
       const cgroup = data.cgroup
       const thermal = data.thermal
       const processInfo = data.process
-      const cores = data.host?.cores ?? data.host?.availableParallelism ?? null
+      const hostCores =
+        finiteOrNull(data.host?.cores)
+        ?? finiteOrNull(data.host?.availableParallelism)
+        ?? null
+      const cores = finiteOrNull(data.cpu?.capacityCores) ?? hostCores ?? null
+      const cpuLimit = data.cpu?.source === 'cgroup'
+      const coreLabel = cores === null
+        ? null
+        : cpuLimit
+          ? t('coresLimit', { n: cores })
+          : t('cores', { n: cores })
       const swap =
         memory && memory.swapTotalBytes > 0
           ? { used: memory.swapUsedBytes, total: memory.swapTotalBytes, pct: memory.swapUsedPct }
@@ -919,6 +948,13 @@ window.__ModuleLoader__.load({
           ? `${fmtBytes(cgroup.memoryUsedBytes)} / ${fmtBytes(cgroup.memoryLimitBytes)}`
           : fmtBytes(cgroup.memoryLimitBytes)
         : null
+      const containerCpuCores =
+        finiteOrNull(cgroup?.cpuCapacityCores) ?? finiteOrNull(cgroup?.cpuQuotaCores)
+      const containerParts = []
+      if (containerCpuCores) {
+        containerParts.push(`${t('cpu')} ${t('coresLimit', { n: containerCpuCores })}`)
+      }
+      if (containerMemory) containerParts.push(`${t('memory')} ${containerMemory}`)
       // Only a warning or danger metric earns the pressure line; a stale
       // snapshot is a freshness problem, not a capacity one.
       const worst = worstMetric(
@@ -926,6 +962,7 @@ window.__ModuleLoader__.load({
           finiteOrNull(cpu.usagePct),
           finiteOrNull(memory?.usedPct),
           finiteOrNull(disk?.usedPct),
+          disk?.volume,
         ),
       )
       const worstTone = worst ? toneFor(worst.pct) : 'idle'
@@ -938,8 +975,8 @@ window.__ModuleLoader__.load({
           label: t('cpu'),
           pct: cpu.usagePct,
           tone: toneFor(cpu.usagePct),
-          foot: cores ? t('cores', { n: cores }) : '—',
-          title: `${t('cpu')} ${fmtPct(cpu.usagePct, 1)}${cores ? ` · ${t('cores', { n: cores })}` : ''}`,
+          foot: coreLabel ?? '—',
+          title: `${t('cpu')} ${fmtPct(cpu.usagePct, 1)}${coreLabel ? ` · ${coreLabel}` : ''}${cpuLimit && hostCores ? ` · ${t('hostCores', { n: hostCores })}` : ''}`,
         }),
         h(Dial, {
           key: 'memory',
@@ -953,28 +990,29 @@ window.__ModuleLoader__.load({
         }),
         h(Dial, {
           key: 'disk',
-          label: t('disk'),
+          label: diskLabel,
           pct: disk?.usedPct,
           tone: toneFor(disk?.usedPct),
           foot: disk ? fmtPair(disk.usedBytes, disk.totalBytes) : t('notAvailable'),
           title: disk
-            ? `${t('disk')} ${fmtPct(disk.usedPct, 1)} · ${fmtBytes(disk.usedBytes)} / ${fmtBytes(disk.totalBytes)}`
+            ? `${diskLabel} ${fmtPct(disk.usedPct, 1)} · ${fmtBytes(disk.usedBytes)} / ${fmtBytes(disk.totalBytes)}`
             : t('notAvailable'),
         }),
       ]
       if (Array.isArray(cpu.load) && Number.isFinite(cpu.loadPct)) {
+        const loadLabel = cpuLimit ? t('loadHost') : t('load')
         dials.push(
           h(Dial, {
             key: 'load',
-            label: t('load'),
+            label: loadLabel,
             pct: cpu.loadPct,
             tone: toneFor(cpu.loadPct),
             foot: loadStatus(t, cpu.loadPct),
-            title: `${t('load')} ${fmtPct(cpu.loadPct, 1)} · ${t('detailLoad', {
+            title: `${loadLabel} ${fmtPct(cpu.loadPct, 1)} · ${t('detailLoad', {
               one: fmtLoad(cpu.load[0]),
               five: fmtLoad(cpu.load[1]),
               fifteen: fmtLoad(cpu.load[2]),
-            })}`,
+            })}${cpuLimit && hostCores ? ` · ${t('hostCores', { n: hostCores })}` : ''}`,
           }),
         )
       }
@@ -988,7 +1026,7 @@ window.__ModuleLoader__.load({
             h(
               'span',
               { className: 'dsh-hm-pressure-value' },
-              `${t(pressure.labelKey)} ${fmtPct(pressure.pct)}`,
+              `${metricLabel(t, pressure)} ${fmtPct(pressure.pct)}`,
             ),
             pressure.key === 'memory' && memory
               ? h(
@@ -1074,16 +1112,11 @@ window.__ModuleLoader__.load({
               title: thermal.zone,
             })
           : null,
-        cgroup && (cgroup.cpuQuotaCores || cgroup.memoryLimitBytes)
+        cgroup && containerParts.length > 0
           ? h(Detail, {
               key: 'container',
               label: t('container'),
-              value: t('containerDetail', {
-                cpu: cgroup.cpuQuotaCores
-                  ? t('cores', { n: cgroup.cpuQuotaCores })
-                  : t('notAvailable'),
-                mem: containerMemory ?? t('notAvailable'),
-              }),
+              value: containerParts.join(' · '),
             })
           : null,
       ]
@@ -1326,17 +1359,19 @@ window.__ModuleLoader__.load({
       const tone = !data && status === 'error'
         ? 'danger'
         : combinedTone(cpuPct, memoryPct, diskPct, Boolean(stale && data))
-      const metrics = metricSnapshot(cpuPct, memoryPct, diskPct)
+      const metrics = metricSnapshot(cpuPct, memoryPct, diskPct, data?.disk?.volume)
+      // Keep the disk reading identifiable before and inside the panel.
+      const diskLabel = diskName(t, data?.disk)
       const worst = data ? worstMetric(metrics) : null
       const worstTone = worst ? toneFor(worst.pct) : 'idle'
       const diskTone = toneFor(diskPct)
       // Disk has no permanent seat in the pill; it only appears when it is
       // itself an offender, so a hot filesystem cannot hide behind a green dot.
       const showDisk = diskTone === 'warn' || diskTone === 'danger'
-      const worstText = worst ? `${t(worst.labelKey)} ${fmtPct(worst.pct)}` : ''
+      const worstText = worst ? `${metricLabel(t, worst)} ${fmtPct(worst.pct)}` : ''
       const restText = metrics
         .filter(metric => metric !== worst && Number.isFinite(metric.pct))
-        .map(metric => `${t(metric.labelKey)} ${fmtPct(metric.pct)}`)
+        .map(metric => `${metricLabel(t, metric)} ${fmtPct(metric.pct)}`)
         .join(t('joinList'))
       const label = data
         ? worst && (worstTone === 'warn' || worstTone === 'danger') && restText !== ''
@@ -1425,7 +1460,11 @@ window.__ModuleLoader__.load({
                 h(
                   'span',
                   { className: 'dsh-hm-pair' },
-                  h('span', { className: 'dsh-hm-key' }, t('disk')),
+                  h(
+                    'span',
+                    { className: 'dsh-hm-key dsh-hm-disk-key', title: diskLabel },
+                    diskLabel,
+                  ),
                   h(
                     'span',
                     { className: `dsh-hm-value dsh-hm-tone-text dsh-hm-tone-${diskTone}` },
@@ -1615,6 +1654,7 @@ window.__ModuleLoader__.load({
 .dsh-hm-dot.dsh-hm-tone-danger{background:var(--dsw-alias-state-error-primary,currentColor)}
 .dsh-hm-pair{display:inline-flex;align-items:baseline;gap:4px;font-variant-numeric:tabular-nums}
 .dsh-hm-key{font-size:10px;line-height:1;letter-spacing:.03em;opacity:.58}
+.dsh-hm-disk-key{max-width:12ch;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .dsh-hm-sep{flex:none;width:1px;height:10px;background:var(--dsw-alias-border-l1,currentColor);opacity:.7}
 .dsh-hm-pill .dsh-hm-value{font-size:11.5px;font-weight:550;line-height:1;font-variant-numeric:tabular-nums}
 .dsh-hm-tone-text.dsh-hm-tone-warn{color:var(--dsw-alias-state-warn-secondary,var(--dsw-alias-state-warn-primary,inherit));opacity:1}
@@ -1653,7 +1693,7 @@ window.__ModuleLoader__.load({
 .dsh-hm-dial-pct{position:relative;display:flex;align-items:flex-start;justify-content:center;line-height:1}
 .dsh-hm-dial-num{font-size:19px;font-weight:600;line-height:1;letter-spacing:-.035em;font-variant-numeric:tabular-nums}
 .dsh-hm-dial-unit{font-size:9px;line-height:1;opacity:.6}
-.dsh-hm-dial-name{font-size:9.5px;line-height:1;letter-spacing:.04em;opacity:.62}
+.dsh-hm-dial-name{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:9.5px;line-height:1;letter-spacing:.04em;opacity:.62}
 .dsh-hm-dial-foot{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:9.5px;line-height:1.2;opacity:.6;font-variant-numeric:tabular-nums}
 .dsh-hm-net{display:flex;align-items:baseline;justify-content:space-between;gap:12px;margin-top:15px;font-size:10.5px}
 .dsh-hm-net-label{opacity:.62}

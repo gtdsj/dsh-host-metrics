@@ -9,7 +9,19 @@ import { readdir, readFile, statfs } from 'node:fs/promises'
 import os from 'node:os'
 import process from 'node:process'
 import { TopProcessSampler } from './processes.js'
+import { resolveVolumeLabel } from './volume.js'
 import { VmStatReader } from './vm-stat.js'
+import {
+  CGROUP_ROOT,
+  cgroupChain,
+  cgroupCpuPercent,
+  effectiveMemory,
+  parseCgroupCpuStat,
+  parseCgroupInactiveFile,
+  parseCgroupMembership,
+  parseCgroupMounts,
+  parseCpuListCount,
+} from './cgroup.js'
 import {
   clamp,
   cpuSnapshot,
@@ -29,9 +41,11 @@ const NETDEV = '/proc/net/dev'
 export class MetricsSampler {
   #intervalMs
   #diskPath
+  #diskVolume
   #includeHostname
   #snapshot = null
   #previousCpu = null
+  #previousCgroupCpu = null
   #previousNetwork = null
   #previousNetworkAt = 0
   #timer = null
@@ -42,12 +56,19 @@ export class MetricsSampler {
   #vmStat
   #top
   #static
+  #cgroupReader
 
   /**
    * @param options Sampler options from the plugin config.
+   * @param cgroupReader Optional reader override for tests.
    */
-  constructor(options, vmStat = process.platform === 'darwin' ? new VmStatReader() : null) {
+  constructor(
+    options,
+    vmStat = process.platform === 'darwin' ? new VmStatReader() : null,
+    cgroupReader = null,
+  ) {
     this.#vmStat = vmStat
+    this.#cgroupReader = typeof cgroupReader === 'function' ? cgroupReader : null
     this.#intervalMs = options.intervalMs
     this.#diskPath = options.diskPath
     this.#includeHostname = options.includeHostname
@@ -68,6 +89,7 @@ export class MetricsSampler {
     if (!this.#stopped) return () => this.stop()
     this.#stopped = false
     this.#previousCpu = null
+    this.#previousCgroupCpu = null
     this.#previousNetwork = null
     this.#previousNetworkAt = 0
 
@@ -159,13 +181,45 @@ export class MetricsSampler {
     const cpuStats = this.#previousCpu ? cpuUsage(this.#previousCpu, cpuNow) : null
     this.#previousCpu = cpuNow
 
-    const [memory, disk, networkTotal, cgroup, thermal] = await Promise.all([
+    const [hostMemory, disk, networkTotal, cgroupRead, thermal] = await Promise.all([
       attempt(readMemory, null),
-      attempt(() => readDisk(this.#diskPath), null),
+      attempt(() => this.#readDisk(), null),
       attempt(readNetwork, null),
-      attempt(readCgroup, null),
+      attempt(
+        () => this.#cgroupReader === null
+          ? readCgroup(readText, this.#static.cores || 1)
+          : this.#cgroupReader(),
+        null,
+      ),
       this.#readThermal(),
     ])
+    const cgroup = cgroupRead?.cgroup ?? null
+    const cgroupCpu = cgroupRead?.cpuUsage ?? null
+    const memory = effectiveMemory(hostMemory, cgroup)
+
+    const cores = cpus.length || 1
+    let cpuUsagePct = cpuStats?.usagePct ?? null
+    let cpuPerCore = cpuStats?.perCore ?? []
+    let cpuCapacityCores = cores
+    let cpuSource = 'host'
+    if (cgroupCpu) {
+      cpuSource = 'cgroup'
+      cpuCapacityCores = cgroupCpu.capacityCores
+      cpuUsagePct = cgroupCpuPercent(
+        this.#previousCgroupCpu,
+        { ...cgroupCpu, at: sampledAt },
+        sampledAt,
+      )
+      cpuPerCore = []
+      this.#previousCgroupCpu = {
+        scope: cgroupCpu.scope,
+        usageMicros: cgroupCpu.usageMicros,
+        at: sampledAt,
+      }
+    } else {
+      this.#previousCgroupCpu = null
+    }
+    this.#top.setCores(cgroupCpu ? cgroupCpu.capacityCores : cores)
 
     const network = networkTotal
       ? attachRates(
@@ -180,7 +234,6 @@ export class MetricsSampler {
       this.#previousNetworkAt = sampledAt
     }
 
-    const cores = cpus.length || 1
     const load = readLoad(cores)
     const snapshot = {
       v: 1,
@@ -188,10 +241,12 @@ export class MetricsSampler {
       intervalMs: this.#intervalMs,
       host: this.#static,
       cpu: {
-        usagePct: cpuStats?.usagePct ?? null,
-        perCore: cpuStats?.perCore ?? [],
+        usagePct: cpuUsagePct,
+        perCore: cpuPerCore,
         load: load?.values ?? null,
         loadPct: load?.normalizedPct ?? null,
+        capacityCores: cpuCapacityCores,
+        source: cpuSource,
       },
       memory,
       disk,
@@ -233,6 +288,23 @@ export class MetricsSampler {
       if (hottest === null || celsius > hottest.celsius) hottest = { celsius, zone }
     }
     return hottest
+  }
+
+  /**
+   * Attach the selected volume's identity once per sampler. A failed label
+   * lookup leaves the capacities intact and lets the client fall back to the
+   * plain "disk" wording.
+   */
+  async #readDisk() {
+    const disk = await readDisk(this.#diskPath)
+    if (disk === null) return null
+    if (this.#diskVolume === undefined) {
+      const label = await resolveVolumeLabel(this.#diskPath).catch(() => null)
+      this.#diskVolume = typeof label === 'string' && label.trim() !== ''
+        ? label.trim()
+        : null
+    }
+    return { ...disk, volume: this.#diskVolume }
   }
 }
 
@@ -324,37 +396,220 @@ function attachRates(total, previous, previousAt, now) {
   }
 }
 
-async function readCgroup() {
-  const memoryMax = await readText('/sys/fs/cgroup/memory.max')
-    ?? await readText('/sys/fs/cgroup/memory/memory.limit_in_bytes')
-  const memoryCurrent = await readText('/sys/fs/cgroup/memory.current')
-    ?? await readText('/sys/fs/cgroup/memory/memory.usage_in_bytes')
-  const cpuMax = await readText('/sys/fs/cgroup/cpu.max')
+/**
+ * Read the effective cgroup limits and usage for this process. The limiting
+ * cgroup is the highest ancestor with the smallest finite limit, and usage
+ * comes from that same cgroup so shared limits count sibling processes too.
+ * cgroup v2 is preferred, with the v1 controllers as a fallback. Only file
+ * reads are performed.
+ * @param read File reader; tests pass a fake map.
+ * @param hostCores CPU count used to decide whether a cpuset is restrictive.
+ */
+export async function readCgroup(read = readText, hostCores = os.cpus().length || 1) {
+  const cores = Number.isFinite(hostCores) && hostCores > 0 ? hostCores : 1
+  const [membershipText, mountText] = await Promise.all([
+    read('/proc/self/cgroup'),
+    read('/proc/self/mountinfo'),
+  ])
+  const membership = parseCgroupMembership(membershipText ?? '')
+  const mounts = parseCgroupMounts(mountText ?? '')
+  const unifiedChain = chainFor(mounts, membership, 'unified', CGROUP_ROOT)
+  const memoryChain = chainFor(mounts, membership, 'memory', `${CGROUP_ROOT}/memory`)
+  const cpuChain = chainFor(mounts, membership, 'cpu', `${CGROUP_ROOT}/cpu`)
+  const cpuAcctChain = chainFor(mounts, membership, 'cpuacct', `${CGROUP_ROOT}/cpuacct`)
+  const cpusetChain = chainFor(mounts, membership, 'cpuset', `${CGROUP_ROOT}/cpuset`)
 
-  let cpuQuotaCores = cpuMax === null ? null : parseCpuMax(cpuMax)
-  if (cpuQuotaCores === null) {
-    const quota = await readText('/sys/fs/cgroup/cpu/cpu.cfs_quota_us')
-    const period = await readText('/sys/fs/cgroup/cpu/cpu.cfs_period_us')
-    if (quota !== null && period !== null) {
-      cpuQuotaCores = parseQuotaCores(quota.trim(), period.trim())
+  const v2Memory = await findFiniteLimit(unifiedChain, read, 'memory.max', parseCgroupMemoryMax)
+  let memoryHierarchy = 'v2'
+  let memoryChoice = v2Memory.choice
+  if (!v2Memory.seen) {
+    memoryHierarchy = 'v1'
+    memoryChoice = (await findFiniteLimit(
+      memoryChain,
+      read,
+      'memory.limit_in_bytes',
+      parseCgroupMemoryMax,
+    )).choice
+  }
+
+  let memoryLimitBytes = null
+  let memoryUsedBytes = null
+  let memoryUsedPct = null
+  let memorySwapLimitBytes = null
+  let memorySwapUsedBytes = null
+  if (memoryChoice !== null) {
+    memoryLimitBytes = memoryChoice.value
+    const dir = memoryChoice.dir
+    const v2 = memoryHierarchy === 'v2'
+    const currentText = await read(`${dir}/${v2 ? 'memory.current' : 'memory.usage_in_bytes'}`)
+    const statText = await read(`${dir}/memory.stat`)
+    const memoryCurrentBytes = parseBytes(currentText)
+    const inactiveFileBytes = parseCgroupInactiveFile(statText)
+    memoryUsedBytes = memoryCurrentBytes === null
+      ? null
+      : Math.max(0, memoryCurrentBytes - (inactiveFileBytes ?? 0))
+    if (memoryUsedBytes !== null) {
+      memoryUsedPct = round1(clamp((memoryUsedBytes / memoryLimitBytes) * 100, 0, 100))
+    }
+    if (v2) {
+      const swapMaxText = await read(`${dir}/memory.swap.max`)
+      const swapCurrentText = await read(`${dir}/memory.swap.current`)
+      memorySwapLimitBytes = swapMaxText === null
+        ? null
+        : parseCgroupMemoryMax(swapMaxText)
+      memorySwapUsedBytes = parseBytes(swapCurrentText)
+    } else {
+      const memswLimitText = await read(`${dir}/memory.memsw.limit_in_bytes`)
+      const memswUsageText = await read(`${dir}/memory.memsw.usage_in_bytes`)
+      const memswLimit = memswLimitText === null
+        ? null
+        : parseCgroupMemoryMax(memswLimitText)
+      const memswUsage = parseBytes(memswUsageText)
+      if (memswLimit !== null && memswLimit > memoryLimitBytes) {
+        memorySwapLimitBytes = memswLimit - memoryLimitBytes
+        if (memswUsage !== null && memoryCurrentBytes !== null) {
+          memorySwapUsedBytes = Math.max(0, memswUsage - memoryCurrentBytes)
+        }
+      }
     }
   }
 
-  const memoryLimitBytes = memoryMax === null ? null : parseCgroupMemoryMax(memoryMax)
-  const memoryUsedBytes = parseBytes(memoryCurrent)
-  if (cpuQuotaCores === null && memoryLimitBytes === null && memoryUsedBytes === null) {
+  const v2Quota = await findFiniteLimit(unifiedChain, read, 'cpu.max', parseCpuMax)
+  let cpuQuotaChoice = null
+  let cpuQuotaHierarchy = null
+  if (v2Quota.seen) {
+    cpuQuotaChoice = v2Quota.choice
+    cpuQuotaHierarchy = 'v2'
+  } else {
+    const v1Quota = await findQuotaV1(cpuChain, read)
+    if (v1Quota.seen) {
+      cpuQuotaChoice = v1Quota.choice
+      cpuQuotaHierarchy = 'v1'
+    }
+  }
+  if (cpuQuotaChoice !== null) {
+    cpuQuotaChoice = { ...cpuQuotaChoice, kind: 'quota', hierarchy: cpuQuotaHierarchy }
+  }
+
+  const v2Cpuset = await findCpuset(unifiedChain, read, cores, 'v2')
+  let cpusetChoice = null
+  if (v2Cpuset.seen) {
+    cpusetChoice = v2Cpuset.choice
+  } else {
+    cpusetChoice = (await findCpuset(cpusetChain, read, cores, 'v1')).choice
+  }
+  if (cpusetChoice !== null) cpusetChoice = { ...cpusetChoice, kind: 'cpuset' }
+
+  const cpuQuotaCores = cpuQuotaChoice?.value ?? null
+  let cpuChoice = cpuQuotaChoice
+  if (!cpuChoice || (cpusetChoice !== null && cpusetChoice.value < cpuChoice.value)) {
+    cpuChoice = cpusetChoice ?? cpuChoice
+  }
+  const cpuCapacityCores = cpuChoice === null ? null : Math.min(cpuChoice.value, cores)
+
+  let cpuUsage = null
+  if (cpuChoice !== null && cpuCapacityCores !== null) {
+    if (cpuChoice.hierarchy === 'v2') {
+      const usageMicros = parseCgroupCpuStat(await read(`${cpuChoice.dir}/cpu.stat`))
+      if (usageMicros !== null) {
+        cpuUsage = {
+          scope: `v2:${cpuChoice.dir}`,
+          usageMicros,
+          capacityCores: cpuCapacityCores,
+        }
+      }
+    } else {
+      let usageText = await read(`${cpuChoice.dir}/cpuacct.usage`)
+      let usageDir = cpuChoice.dir
+      if (usageText === null) {
+        usageDir = cpuAcctChain[0]?.dir ?? null
+        usageText = usageDir === null ? null : await read(`${usageDir}/cpuacct.usage`)
+      }
+      const usageNs = parseBytes(usageText)
+      if (usageNs !== null) {
+        cpuUsage = {
+          scope: `v1:${usageDir}`,
+          usageMicros: usageNs / 1000,
+          capacityCores: cpuCapacityCores,
+        }
+      }
+    }
+  }
+
+  if (cpuQuotaCores === null && cpuCapacityCores === null && memoryLimitBytes === null) {
     return null
   }
   return {
-    cpuQuotaCores,
-    memoryLimitBytes,
-    memoryUsedBytes,
-    memoryUsedPct:
-      memoryUsedBytes !== null && memoryLimitBytes !== null
-        ? round1(clamp((memoryUsedBytes / memoryLimitBytes) * 100, 0, 999))
-        : null,
-    source: memoryMax === null && cpuMax === null ? 'v1-or-absent' : 'v2',
+    cgroup: {
+      cpuQuotaCores,
+      cpuCapacityCores,
+      memoryLimitBytes,
+      memoryUsedBytes,
+      memoryUsedPct,
+      memorySwapLimitBytes,
+      memorySwapUsedBytes,
+      source: v2Memory.seen || v2Quota.seen || v2Cpuset.seen ? 'v2' : 'v1-or-absent',
+    },
+    cpuUsage,
   }
+}
+
+function chainFor(mounts, membership, key, fallbackPoint) {
+  const mount = mounts[key] ?? { point: fallbackPoint, root: '/' }
+  const membershipPath = membership[key] ?? '/'
+  return cgroupChain(mount, membershipPath)
+}
+
+async function findFiniteLimit(chain, read, file, parse) {
+  let choice = null
+  let seen = false
+  for (const entry of chain) {
+    const text = await read(`${entry.dir}/${file}`)
+    if (text === null) continue
+    seen = true
+    const value = parse(text)
+    if (value === null) continue
+    // Leaf first, so <= intentionally keeps the highest ancestor on ties.
+    if (choice === null || value <= choice.value) choice = { ...entry, value }
+  }
+  return { seen, choice }
+}
+
+async function findQuotaV1(chain, read) {
+  let choice = null
+  let seen = false
+  for (const entry of chain) {
+    const quotaText = await read(`${entry.dir}/cpu.cfs_quota_us`)
+    const periodText = await read(`${entry.dir}/cpu.cfs_period_us`)
+    if (quotaText !== null || periodText !== null) seen = true
+    if (quotaText === null || periodText === null) continue
+    const value = parseQuotaCores(quotaText.trim(), periodText.trim())
+    if (value === null) continue
+    if (choice === null || value <= choice.value) choice = { ...entry, value }
+  }
+  return { seen, choice }
+}
+
+async function findCpuset(chain, read, hostCores, hierarchy) {
+  let choice = null
+  let seen = false
+  for (const entry of chain) {
+    let text = await read(`${entry.dir}/cpuset.cpus.effective`)
+    if (text === null && hierarchy === 'v1') {
+      text = await read(`${entry.dir}/cpuset.effective_cpus`)
+    }
+    if (text === null && hierarchy === 'v1') {
+      text = await read(`${entry.dir}/cpuset.cpus`)
+    }
+    if (text === null) continue
+    seen = true
+    const value = parseCpuListCount(text)
+    if (value === null || value >= hostCores) continue
+    if (choice === null || value <= choice.value) {
+      choice = { ...entry, value, hierarchy }
+    }
+  }
+  return { seen, choice }
 }
 
 function parseBytes(text) {

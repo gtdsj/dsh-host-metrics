@@ -179,6 +179,28 @@ export class TopProcessSampler {
   }
 
   /**
+   * Change the denominator for process CPU percentages. A fractional cgroup
+   * quota is valid. Cached percentages are rescaled without a new scan.
+   * @param cores Positive effective CPU capacity in cores.
+   */
+  setCores(cores) {
+    if (!Number.isFinite(cores) || cores <= 0) return
+    const next = Math.min(4096, Math.max(0.01, cores))
+    if (next === this.#cores) return
+    if (this.#result) {
+      const scale = this.#cores / next
+      this.#result = {
+        ...this.#result,
+        cpu: this.#result.cpu.map(row => ({
+          ...row,
+          cpuPct: round1(row.cpuPct * scale),
+        })),
+      }
+    }
+    this.#cores = next
+  }
+
+  /**
    * Latest ranking sliced to a client's row count.
    * @param rows Rows per list, clamped to the panel's range.
    */

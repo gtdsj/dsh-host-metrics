@@ -89,6 +89,13 @@ test('samples the machine and publishes a stable payload shape', async () => {
     if (payload.disk) {
       assert.ok(payload.disk.totalBytes > 0)
       assert.ok(payload.disk.usedPct >= 0 && payload.disk.usedPct <= 100)
+      assert.equal(typeof payload.disk.volume, 'string')
+      assert.ok(payload.disk.volume.length > 0)
+      if (process.platform === 'win32') {
+        assert.match(payload.disk.volume, /^[A-Z]:$|^\\\\/)
+      } else {
+        assert.ok(payload.disk.volume.startsWith('/'))
+      }
     }
     if (payload.cpu.load) {
       assert.equal(payload.cpu.load.length, 3)
@@ -164,6 +171,67 @@ test('hostname is included only when explicitly enabled', async () => {
   try {
     const payload = await metrics.refresh()
     assert.equal(payload.host.hostname, os.hostname())
+  } finally {
+    metrics.stop()
+  }
+})
+
+test('the CPU reading publishes its source and effective capacity', async () => {
+  const metrics = sampler()
+  metrics.start()
+  try {
+    const payload = await metrics.refresh()
+    assert.ok(payload.cpu.capacityCores > 0)
+    assert.ok(payload.cpu.capacityCores <= (payload.host.cores || 1))
+    assert.ok(payload.cpu.source === 'host' || payload.cpu.source === 'cgroup')
+    assert.ok(Array.isArray(payload.cpu.perCore))
+    if (payload.cpu.source === 'host') {
+      assert.equal(payload.cpu.capacityCores, payload.host.cores)
+    }
+  } finally {
+    metrics.stop()
+  }
+})
+
+test('sampler uses cgroup CPU usage and memory when the reader reports a limit', async () => {
+  const started = Date.now()
+  let calls = 0
+  const reader = () => {
+    calls += 1
+    const usageMicros = (Date.now() - started) * 1000
+    return {
+      cgroup: {
+        cpuQuotaCores: 2,
+        cpuCapacityCores: 2,
+        memoryLimitBytes: 128 * 1024 ** 2,
+        memoryUsedBytes: 64 * 1024 ** 2,
+        memoryUsedPct: 50,
+        memorySwapLimitBytes: null,
+        memorySwapUsedBytes: null,
+        source: 'v2',
+      },
+      cpuUsage: { scope: 'v2:/fake', usageMicros, capacityCores: 2 },
+    }
+  }
+  const metrics = new MetricsSampler({
+    intervalMs: 500,
+    diskPath: process.cwd(),
+    includeHostname: false,
+    processScanMs: 2000,
+  }, null, reader)
+  metrics.start()
+  try {
+    const first = await metrics.refresh()
+    assert.equal(first.memory.source, 'cgroup')
+    assert.equal(first.cpu.source, 'cgroup')
+    assert.equal(first.cpu.capacityCores, 2)
+    assert.equal(first.cpu.usagePct, null, 'the first cgroup CPU sample is a baseline')
+    await delay(650)
+    const second = await metrics.refresh()
+    assert.equal(second.memory.source, 'cgroup')
+    assert.equal(second.memory.totalBytes, 128 * 1024 ** 2)
+    assert.ok(second.cpu.usagePct > 40 && second.cpu.usagePct < 60, 'one core of a two-core cgroup')
+    assert.ok(calls >= 2)
   } finally {
     metrics.stop()
   }

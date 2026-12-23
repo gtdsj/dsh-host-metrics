@@ -99,6 +99,10 @@ test('parseCpuMax handles quotas, unlimited, and unparsable values', () => {
 
 test('parseQuotaCores handles cgroup v1 -1 and zero periods', () => {
   assert.equal(parseQuotaCores('200000', '100000'), 2)
+  assert.equal(parseQuotaCores('250000', '100000'), 2.5)
+  assert.equal(parseQuotaCores('25000', '100000'), 0.25)
+  assert.equal(parseQuotaCores('33333', '100000'), 0.333)
+  assert.equal(parseQuotaCores('1', '1000000'), 0.000001)
   assert.equal(parseQuotaCores('-1', '100000'), null)
   assert.equal(parseQuotaCores('100000', '0'), null)
 })

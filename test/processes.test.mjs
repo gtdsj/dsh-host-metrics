@@ -224,3 +224,29 @@ test('the cached ranking is sliced to the requested row count', async () => {
   assert.equal(sampler.view(1).cpu.length, 1, 'one row when the client asks')
   assert.equal(sampler.view(100).memory.length, 10, 'the sampler never keeps more than ten')
 })
+
+test('setCores rescales cached CPU percentages to the effective capacity', async () => {
+  let clock = 0
+  let scans = 0
+  const sampler = new TopProcessSampler({
+    platform: 'linux',
+    scan: () => {
+      const ticks = scans === 0 ? 0 : 50
+      scans += 1
+      return new Map([[1, row(1, { ticks })]])
+    },
+    now: () => clock,
+    wait: async ms => { clock += ms },
+    scanMs: 2000,
+    cores: 2,
+  })
+
+  const first = await sampler.sample()
+  assert.equal(first.cpu[0].cpuPct, 50, 'one core of two')
+  sampler.setCores(4)
+  assert.equal(sampler.view(5).cpu[0].cpuPct, 25, 'the same process on a four-core capacity')
+  sampler.setCores(0)
+  assert.equal(sampler.view(5).cpu[0].cpuPct, 25, 'invalid capacities are ignored')
+  sampler.setCores(0.5)
+  assert.equal(sampler.view(5).cpu[0].cpuPct, 200, 'fractional quotas can make one core exceed 100%')
+})
