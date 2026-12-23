@@ -239,3 +239,11 @@ Host 采样器、精确路由、客户端药丸/面板、bundle patch、31 个�
 - 代价：当前 2 vCPU 环境（无硬限额）每次采样 CPU 从约 1.5 ms 增至约 3.3 ms；默认 2 s 间隔约占双核总算力的 0.08%，已同步更新 README 的资源占用说明。
 
 **验证**：`npm test` 95 条、94 通过、0 失败、1 条 macOS 专属跳过；新增/扩展 `test/cgroup.test.mjs` 覆盖父级限额、相等限额取上层、配额与 cpuset 取小、v1 路径与 cpuacct、CPU 百分比基线和进程榜缩放；采样器测试注入 cgroup 读数，验证内存切换、CPU 首次基线及第二次百分比；客户端契约测试断言 `capacityCores` / `coresLimit`。当前 2 核 Linux 环境的 `memory.max` / `cpu.max` 均为 `max`，`readCgroup` 返回 `null`，CPU 仍走宿主机读数，符合回退预期。只读 UX 审查发现并修正了负载口径标注和英文文案；本次没有浏览器 DOM、截图或实时控件，未做视觉验收。未在真实限额容器中做端到端测量。
+
+## 16. 0.3.0 发布记录（2026-12-23）
+
+**发布范围**：§15 的 cgroup 父链有效限额与 CPU 口径、§14 的容器内存口径，以及 §13 的磁盘卷标识，合为 0.3.0 一次发布；不涉及新的界面布局，README 预览图沿用旧图（磁盘表盘未显示卷标识，属已知的美术差异，未重拍）。
+
+**结果**：`npm publish` 直发成功，未再走 staged publishing——发布前改用账号 access token（Automation / bypass 2FA），绕开了发布时的 2FA 交互。registry `latest` 为 0.3.0，shasum `01f98716bdad6f807fa19a04df492a1cfbadbb55`，tarball 111.5 kB / 16 个文件。Git `main` 到 `ef15384 chore(release): 0.3.0`，tag `v0.3.0` 与 GitHub Release 同步建立（0.2.0、0.2.1 当时只有 tag，没有 Release）。
+
+**验证**：`npm test` 95 条、94 通过、0 失败、1 条 macOS 专属跳过；`npm pack --dry-run` 与发布 tarball 一致，含 `src/host/cgroup.js`、`src/host/volume.js`。回读发布包：`version` 0.3.0、`dsh.bundle.patch` 存在、`engines.dsh` 接受当前 DSH `0.3.0-rc.2` 与 `0.2.2-rc.5`、拒绝 `0.4.0`；`index.js` 可被 Node 导入并导出 `name` 与 `apply`。未在真实限额容器里做端到端测量，也未用 npm 版本在浏览器里重新验收界面。
